@@ -152,6 +152,8 @@ class LiveFluidPlayer(QObject):
         lib.fluid_settings_setnum(settings, b"synth.sample-rate", float(config.sample_rate))
         lib.fluid_settings_setint(settings, b"synth.polyphony", int(config.polyphony))
         lib.fluid_settings_setstr(settings, b"synth.midi-bank-select", config.bank_mode.encode())
+        lib.fluid_settings_setint(settings, b"audio.period-size", 512)
+        lib.fluid_settings_setint(settings, b"audio.periods", 4)
 
         synth = lib.new_fluid_synth(settings)
         loaded: list[str] = []

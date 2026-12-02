@@ -16,12 +16,21 @@ from OpenGL.GL import (
     GL_DYNAMIC_DRAW,
     GL_FALSE,
     GL_FLOAT,
+    GL_LINEAR,
     GL_LINES,
     GL_ONE_MINUS_SRC_ALPHA,
+    GL_RGBA,
     GL_SRC_ALPHA,
     GL_STATIC_DRAW,
+    GL_TEXTURE0,
+    GL_TEXTURE_2D,
+    GL_TEXTURE_MAG_FILTER,
+    GL_TEXTURE_MIN_FILTER,
     GL_TRIANGLES,
+    GL_UNSIGNED_BYTE,
+    glActiveTexture,
     glBindBuffer,
+    glBindTexture,
     glBindVertexArray,
     glBlendFunc,
     glBufferData,
@@ -29,6 +38,7 @@ from OpenGL.GL import (
     glClearColor,
     glDeleteBuffers,
     glDeleteProgram,
+    glDeleteTextures,
     glDeleteVertexArrays,
     glDepthMask,
     glDrawArrays,
@@ -36,9 +46,13 @@ from OpenGL.GL import (
     glEnable,
     glEnableVertexAttribArray,
     glGenBuffers,
+    glGenTextures,
     glGenVertexArrays,
     glGetUniformLocation,
     glLineWidth,
+    glTexImage2D,
+    glTexParameteri,
+    glUniform1i,
     glUniformMatrix4fv,
     glUseProgram,
     glVertexAttribDivisor,
@@ -47,7 +61,7 @@ from OpenGL.GL import (
 )
 from OpenGL.GL.shaders import compileProgram, compileShader
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QMouseEvent, QWheelEvent
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from midi_studio.models import MidiDocument
@@ -109,6 +123,33 @@ out vec4 FragColor;
 
 void main() {
     FragColor = vColor;
+}
+"""
+
+_LABEL_VERT = """
+#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec2 aUV;
+
+uniform mat4 uVP;
+out vec2 vUV;
+
+void main() {
+    gl_Position = uVP * vec4(aPos, 1.0);
+    vUV = aUV;
+}
+"""
+
+_LABEL_FRAG = """
+#version 330 core
+in vec2 vUV;
+uniform sampler2D uTex;
+out vec4 FragColor;
+
+void main() {
+    vec4 texel = texture(uTex, vUV);
+    if (texel.a < 0.05) discard;
+    FragColor = texel;
 }
 """
 
@@ -228,13 +269,42 @@ class SequenceViewport3D(QOpenGLWidget):
         self._line_vbo: int = 0
         self._gl_ready: bool = False
 
+        # Maps channel (0..15, or -1 for global) -> list of (bar_start, bar_end, severity)
+        self._diag_spans: dict[int, list[tuple[int, int, str]]] = {}
+        self._label_prog: int = 0
+        self._label_vao: int = 0
+        self._label_vbo: int = 0
+        self._label_tex_cache: dict[int, tuple[int, float, float]] = {}
+
     # ── Public API ────────────────────────────────────────────────────────────
 
     def set_document(self, doc: Optional[MidiDocument]) -> None:
         self._doc = doc
         self._start_secs = doc.notes["start_sec"] if doc is not None and len(doc.notes) else np.zeros(0, dtype=np.float64)
         self._playhead_sec = 0.0
+        self._diag_spans = {}
+        self._clear_label_cache()
         self.update()
+
+    def set_diagnostics(self, diagnostics: list) -> None:
+        spans: dict[int, list[tuple[int, int, str]]] = {}
+        for d in diagnostics:
+            if d.severity in ("error", "warning"):
+                spans.setdefault(int(d.channel), []).append(
+                    (int(d.bar_start), int(d.bar_end), str(d.severity))
+                )
+        self._diag_spans = spans
+        self.update()
+
+    def _note_diagnostic_severity(self, ch: int, bar_1: int) -> Optional[str]:
+        best: Optional[str] = None
+        for bucket in (ch, -1):
+            for b_start, b_end, sev in self._diag_spans.get(bucket, ()):
+                if b_start <= bar_1 <= b_end:
+                    if sev == "error":
+                        return "error"
+                    best = "warning"
+        return best
 
     def set_playhead(self, sec: float, playing: bool = False) -> None:
         self._playhead_sec = max(0.0, sec)
@@ -298,6 +368,10 @@ class SequenceViewport3D(QOpenGLWidget):
             compileShader(_LINE_VERT, 0x8B31),
             compileShader(_LINE_FRAG, 0x8B30),
         )
+        self._label_prog = compileProgram(
+            compileShader(_LABEL_VERT, 0x8B31),
+            compileShader(_LABEL_FRAG, 0x8B30),
+        )
 
         # Bar VAO + static unit cube VBO + dynamic instance VBO
         cube = _unit_cube_vertices()
@@ -343,6 +417,18 @@ class SequenceViewport3D(QOpenGLWidget):
         glEnableVertexAttribArray(1)
         glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, line_stride, ctypes.c_void_p(12))
 
+        # Label quad VAO + dynamic VBO (pos3 + uv2 = 5 floats)
+        self._label_vao = glGenVertexArrays(1)
+        self._label_vbo = glGenBuffers(1)
+        glBindVertexArray(self._label_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self._label_vbo)
+        glBufferData(GL_ARRAY_BUFFER, 30 * 4, None, GL_DYNAMIC_DRAW)
+        lbl_stride = 5 * 4
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, lbl_stride, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(1)
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, lbl_stride, ctypes.c_void_p(12))
+
         glBindVertexArray(0)
         self._gl_ready = True
 
@@ -359,6 +445,7 @@ class SequenceViewport3D(QOpenGLWidget):
         vp = self._compute_vp_matrix(aspect)
 
         self._draw_grid_and_playhead(vp)
+        self._draw_bar_labels(vp)
         self._draw_note_bars(vp)
 
     # ── Rendering helpers ─────────────────────────────────────────────────────
@@ -403,6 +490,24 @@ class SequenceViewport3D(QOpenGLWidget):
                 col = (0.28, 0.28, 0.34, 0.28) if sec % 4 == 0 else (0.18, 0.18, 0.22, 0.16)
                 verts.extend([x, 0.0, -z_half, *col, x, 0.0, z_half, *col])
 
+        # Red perpendicular bar markers on the floor
+        if self._doc is not None and len(self._doc.notes) > 0:
+            bar_times: dict[int, float] = {}
+            for row in self._doc.notes:
+                b = int(row["bar"])
+                s = float(row["start_sec"])
+                if b not in bar_times or s < bar_times[b]:
+                    bar_times[b] = s
+
+            bar_col = (0.95, 0.18, 0.18, 0.65)
+            for _b, b_sec in sorted(bar_times.items()):
+                x = (b_sec - self._playhead_sec) * self.TIME_SCALE
+                if x_min <= x <= x_max:
+                    verts.extend([
+                        x, 0.005, -z_half, *bar_col,
+                        x, 0.005, z_half, *bar_col,
+                    ])
+
         # Glowing playhead line at X = 0
         ph_col = (1.0, 0.92, 0.65, 0.85)
         verts.extend([0.0, 0.01, -z_half - 0.5, *ph_col, 0.0, 0.01, z_half + 0.5, *ph_col])
@@ -420,6 +525,114 @@ class SequenceViewport3D(QOpenGLWidget):
         glBufferData(GL_ARRAY_BUFFER, line_arr.nbytes, line_arr, GL_DYNAMIC_DRAW)
         glLineWidth(1.0)
         glDrawArrays(GL_LINES, 0, len(line_arr) // 7)
+        glBindVertexArray(0)
+
+    def _clear_label_cache(self) -> None:
+        if self._label_tex_cache and self._gl_ready:
+            tex_ids = [item[0] for item in self._label_tex_cache.values()]
+            glDeleteTextures(tex_ids)
+        self._label_tex_cache.clear()
+
+    def _get_bar_label_texture(self, bar_num: int) -> tuple[int, float, float]:
+        cached = self._label_tex_cache.get(bar_num)
+        if cached is not None:
+            return cached
+
+        text = str(bar_num)
+        font = QFont("Monospace", 18, QFont.Weight.Bold)
+        metrics = QFontMetrics(font)
+        pad = 6
+        w = max(16, metrics.horizontalAdvance(text) + pad * 2)
+        h = max(16, metrics.height() + pad)
+
+        img = QImage(w, h, QImage.Format.Format_RGBA8888)
+        img.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(img)
+        painter.setFont(font)
+        painter.setPen(QColor(245, 95, 95, 220))
+        painter.drawText(img.rect(), Qt.AlignmentFlag.AlignCenter, text)
+        painter.end()
+
+        tex_id = int(glGenTextures(1))
+        glBindTexture(GL_TEXTURE_2D, tex_id)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+        ptr = img.constBits()
+        glTexImage2D(
+            GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0,
+            GL_RGBA, GL_UNSIGNED_BYTE, bytes(ptr),
+        )
+        glBindTexture(GL_TEXTURE_2D, 0)
+
+        world_h = 0.55
+        world_w = world_h * (w / max(1, h))
+        entry = (tex_id, world_w, world_h)
+        self._label_tex_cache[bar_num] = entry
+        return entry
+
+    def _draw_bar_labels(self, vp: np.ndarray) -> None:
+        if self._doc is None or len(self._doc.notes) == 0:
+            return
+
+        bar_times: dict[int, float] = {}
+        for row in self._doc.notes:
+            b = int(row["bar"])
+            s = float(row["start_sec"])
+            if b not in bar_times or s < bar_times[b]:
+                bar_times[b] = s
+
+        ordered_bars = sorted(bar_times.items())
+        if not ordered_bars:
+            return
+
+        x_min = -self.WINDOW_BACK_SEC * self.TIME_SCALE
+        x_max = self.WINDOW_AHEAD_SEC * self.TIME_SCALE
+        z_half = 7.5 * self.LANE_SPACING
+        z_center = z_half - 0.55  # inset slightly from the front edge of the lane grid
+        y = 0.008
+
+        glUseProgram(self._label_prog)
+        loc_vp = glGetUniformLocation(self._label_prog, "uVP")
+        loc_tex = glGetUniformLocation(self._label_prog, "uTex")
+        glUniformMatrix4fv(loc_vp, 1, GL_FALSE, vp.T)
+        glUniform1i(loc_tex, 0)
+
+        glActiveTexture(GL_TEXTURE0)
+        glBindVertexArray(self._label_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self._label_vbo)
+
+        for idx, (b, b_sec) in enumerate(ordered_bars):
+            if idx + 1 < len(ordered_bars):
+                next_sec = ordered_bars[idx + 1][1]
+            else:
+                prev_dur = (b_sec - ordered_bars[idx - 1][1]) if idx > 0 else 2.0
+                next_sec = b_sec + max(0.5, prev_dur)
+
+            x0 = (b_sec - self._playhead_sec) * self.TIME_SCALE
+            x1 = (next_sec - self._playhead_sec) * self.TIME_SCALE
+            x_mid = 0.5 * (x0 + x1)
+            if x_mid < x_min or x_mid > x_max:
+                continue
+
+            tex_id, world_w, world_h = self._get_bar_label_texture(b + 1)
+            hw = min(world_w * 0.5, max(0.15, (x1 - x0) * 0.4))
+            hh = world_h * 0.5
+
+            # Flat floor quad facing +Y, readable from default top-down camera
+            quad = np.array([
+                x_mid - hw, y, z_center - hh, 0.0, 0.0,
+                x_mid - hw, y, z_center + hh, 0.0, 1.0,
+                x_mid + hw, y, z_center + hh, 1.0, 1.0,
+                x_mid - hw, y, z_center - hh, 0.0, 0.0,
+                x_mid + hw, y, z_center + hh, 1.0, 1.0,
+                x_mid + hw, y, z_center - hh, 1.0, 0.0,
+            ], dtype=np.float32)
+
+            glBindTexture(GL_TEXTURE_2D, tex_id)
+            glBufferData(GL_ARRAY_BUFFER, quad.nbytes, quad, GL_DYNAMIC_DRAW)
+            glDrawArrays(GL_TRIANGLES, 0, 6)
+
+        glBindTexture(GL_TEXTURE_2D, 0)
         glBindVertexArray(0)
 
     def _draw_note_bars(self, vp: np.ndarray) -> None:
@@ -464,6 +677,12 @@ class SequenceViewport3D(QOpenGLWidget):
 
             r, g, b = _velocity_color(vel)
             alpha = 0.28 if silenced else 0.92
+
+            diag_sev = self._note_diagnostic_severity(ch, int(n["bar"]) + 1)
+            if not silenced and diag_sev == "error":
+                r, g, b = 0.96, 0.24, 0.22
+            elif not silenced and diag_sev == "warning":
+                r, g, b = 0.98, 0.62, 0.14
 
             # Bright white/gold highlight as the note crosses the playhead
             if not silenced and start_s <= self._playhead_sec <= end_s:

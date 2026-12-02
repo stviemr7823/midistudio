@@ -76,6 +76,7 @@ class PresetBar(QWidget):
         self.builtins = builtins
         self.widgets = widgets
         self.settings = settings
+        self._applying = False
 
         self.combo = QComboBox()
         save_btn = QPushButton("Save as...")
@@ -84,6 +85,9 @@ class PresetBar(QWidget):
         save_btn.clicked.connect(self.save)
         delete_btn.clicked.connect(self.delete)
 
+        for w in self.widgets:
+            w.valueChanged.connect(self._on_widget_edited)
+
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
         row.addWidget(QLabel("Preset:"))
@@ -91,6 +95,19 @@ class PresetBar(QWidget):
         row.addWidget(save_btn)
         row.addWidget(delete_btn)
         self.refresh()
+
+    def _on_widget_edited(self) -> None:
+        if self._applying or self.combo.currentIndex() == 0:
+            return
+        values = self.lookup(self.combo.currentText())
+        if values is None:
+            self.combo.setCurrentIndex(0)
+            self.remember()
+            return
+        current = [w.value() for w in self.widgets]
+        if not all(abs(c - float(v)) < 1e-6 for c, v in zip(current, values)):
+            self.combo.setCurrentIndex(0)
+            self.remember()
 
     def user_presets(self) -> dict[str, list[float]]:
         try:
@@ -114,9 +131,14 @@ class PresetBar(QWidget):
     def apply(self) -> None:
         values = self.lookup(self.combo.currentText())
         if values:
-            for w, v in zip(self.widgets, values):
-                w.setValue(int(v) if isinstance(w, QSpinBox) else float(v))
+            self._applying = True
+            try:
+                for w, v in zip(self.widgets, values):
+                    w.setValue(int(v) if isinstance(w, QSpinBox) else float(v))
+            finally:
+                self._applying = False
             self.preset_applied.emit()
+        self.remember()
 
     def save(self) -> None:
         name, ok = QInputDialog.getText(self, "Save preset", "Preset name:")
@@ -127,6 +149,7 @@ class PresetBar(QWidget):
         presets[name] = [w.value() for w in self.widgets]
         self.settings.setValue(f"presets_{self.key}", json.dumps(presets))
         self.refresh(select=f"* {name}")
+        self.remember()
 
     def delete(self) -> None:
         label = self.combo.currentText()
@@ -137,6 +160,22 @@ class PresetBar(QWidget):
         presets.pop(label[2:], None)
         self.settings.setValue(f"presets_{self.key}", json.dumps(presets))
         self.refresh()
+        self.remember()
+
+    def _sel_key(self) -> str:
+        return f"preset_sel_{self.key}"
+
+    def remember(self) -> None:
+        self.settings.setValue(self._sel_key(), self.combo.currentText())
+
+    def restore(self) -> None:
+        label = str(self.settings.value(self._sel_key(), "(custom)"))
+        values = self.lookup(label)
+        if values is None:
+            return
+        current = [w.value() for w in self.widgets]
+        if all(abs(c - float(v)) < 1e-6 for c, v in zip(current, values)):
+            self.combo.setCurrentText(label)
 
 
 class FileList(QGroupBox):

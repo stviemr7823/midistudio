@@ -148,13 +148,13 @@ class RenderTabsController(QObject):
         rf.addRow("Damping:", self.rv_damp)
         rf.addRow("Width:", self.rv_width)
         rf.addRow("Level:", self.rv_level)
-        rv_preset = PresetBar(
+        self.rv_preset = PresetBar(
             "reverb",
             REVERB_PRESETS,
             [self.rv_room, self.rv_damp, self.rv_width, self.rv_level],
             self.settings,
         )
-        rf.addRow(rv_preset)
+        rf.addRow(self.rv_preset)
 
         self.chorus_on = QGroupBox("Chorus")
         self.chorus_on.setCheckable(True)
@@ -168,13 +168,13 @@ class RenderTabsController(QObject):
         cf.addRow("Level:", self.ch_level)
         cf.addRow("Speed (Hz):", self.ch_speed)
         cf.addRow("Depth (ms):", self.ch_depth)
-        ch_preset = PresetBar(
+        self.ch_preset = PresetBar(
             "chorus",
             CHORUS_PRESETS,
             [self.ch_nr, self.ch_level, self.ch_speed, self.ch_depth],
             self.settings,
         )
-        cf.addRow(ch_preset)
+        cf.addRow(self.ch_preset)
 
         self.reverb_on.toggled.connect(lambda _checked: self.synth_config_changed.emit())
         self.chorus_on.toggled.connect(lambda _checked: self.synth_config_changed.emit())
@@ -326,6 +326,8 @@ class RenderTabsController(QObject):
                 sfs = [fallback]
         self.sf_list.set_items(sfs)
         self.update_mp3_ui()
+        self.rv_preset.restore()  # new
+        self.ch_preset.restore()
 
     def save_settings(self) -> None:
         s = self.settings
