@@ -7,6 +7,8 @@ import math
 from typing import Optional
 
 import numpy as np
+
+from midi_studio.ui.measure_geometry import build_measure_geometry
 from OpenGL.GL import (
     GL_ARRAY_BUFFER,
     GL_BLEND,
@@ -244,6 +246,7 @@ class SequenceViewport3D(QOpenGLWidget):
         self.setMinimumSize(480, 260)
 
         self._doc: Optional[MidiDocument] = None
+        self._measure_geometry = build_measure_geometry(None)
         self._start_secs: np.ndarray = np.zeros(0, dtype=np.float64)
         self._playhead_sec: float = 0.0
         self._is_playing: bool = False
@@ -280,6 +283,7 @@ class SequenceViewport3D(QOpenGLWidget):
 
     def set_document(self, doc: Optional[MidiDocument]) -> None:
         self._doc = doc
+        self._measure_geometry = build_measure_geometry(doc)
         self._start_secs = doc.notes["start_sec"] if doc is not None and len(doc.notes) else np.zeros(0, dtype=np.float64)
         self._playhead_sec = 0.0
         self._diag_spans = {}
@@ -490,23 +494,22 @@ class SequenceViewport3D(QOpenGLWidget):
                 col = (0.28, 0.28, 0.34, 0.28) if sec % 4 == 0 else (0.18, 0.18, 0.22, 0.16)
                 verts.extend([x, 0.0, -z_half, *col, x, 0.0, z_half, *col])
 
-        # Red perpendicular bar markers on the floor
-        if self._doc is not None and len(self._doc.notes) > 0:
-            bar_times: dict[int, float] = {}
-            for row in self._doc.notes:
-                b = int(row["bar"])
-                s = float(row["start_sec"])
-                if b not in bar_times or s < bar_times[b]:
-                    bar_times[b] = s
+        # Red perpendicular bar markers at true measure boundaries.
+        geometry = self._measure_geometry
+        lower = self._playhead_sec - self.WINDOW_BACK_SEC
+        upper = self._playhead_sec + self.WINDOW_AHEAD_SEC
 
-            bar_col = (0.95, 0.18, 0.18, 0.65)
-            for _b, b_sec in sorted(bar_times.items()):
-                x = (b_sec - self._playhead_sec) * self.TIME_SCALE
-                if x_min <= x <= x_max:
-                    verts.extend([
-                        x, 0.005, -z_half, *bar_col,
-                        x, 0.005, z_half, *bar_col,
-                    ])
+        bar_col = (0.95, 0.18, 0.18, 0.65)
+
+        for idx in geometry.marker_range(lower, upper):
+            b_sec = float(geometry.starts[idx])
+            x = (b_sec - self._playhead_sec) * self.TIME_SCALE
+
+            if x_min <= x <= x_max:
+                verts.extend([
+                    x, 0.005, -z_half, *bar_col,
+                    x, 0.005, z_half, *bar_col,
+                ])
 
         # Glowing playhead line at X = 0
         ph_col = (1.0, 0.92, 0.65, 0.85)
@@ -571,18 +574,14 @@ class SequenceViewport3D(QOpenGLWidget):
         return entry
 
     def _draw_bar_labels(self, vp: np.ndarray) -> None:
-        if self._doc is None or len(self._doc.notes) == 0:
-            return
+        geometry = self._measure_geometry
 
-        bar_times: dict[int, float] = {}
-        for row in self._doc.notes:
-            b = int(row["bar"])
-            s = float(row["start_sec"])
-            if b not in bar_times or s < bar_times[b]:
-                bar_times[b] = s
+        lower = self._playhead_sec - self.WINDOW_BACK_SEC
+        upper = self._playhead_sec + self.WINDOW_AHEAD_SEC
 
-        ordered_bars = sorted(bar_times.items())
-        if not ordered_bars:
+        visible_labels = geometry.label_range(lower, upper)
+
+        if not visible_labels:
             return
 
         x_min = -self.WINDOW_BACK_SEC * self.TIME_SCALE
@@ -601,12 +600,10 @@ class SequenceViewport3D(QOpenGLWidget):
         glBindVertexArray(self._label_vao)
         glBindBuffer(GL_ARRAY_BUFFER, self._label_vbo)
 
-        for idx, (b, b_sec) in enumerate(ordered_bars):
-            if idx + 1 < len(ordered_bars):
-                next_sec = ordered_bars[idx + 1][1]
-            else:
-                prev_dur = (b_sec - ordered_bars[idx - 1][1]) if idx > 0 else 2.0
-                next_sec = b_sec + max(0.5, prev_dur)
+        for idx in visible_labels:
+            b = int(geometry.indices[idx])
+            b_sec = float(geometry.starts[idx])
+            next_sec = float(geometry.ends[idx])
 
             x0 = (b_sec - self._playhead_sec) * self.TIME_SCALE
             x1 = (next_sec - self._playhead_sec) * self.TIME_SCALE

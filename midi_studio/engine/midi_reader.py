@@ -15,6 +15,7 @@ from midi_studio.engine.gm_spec import (
     instrument_name,
     is_percussion_channel,
 )
+from midi_studio.engine.measure_map import build_measure_map
 from midi_studio.models import (
     NOTE_DTYPE,
     ChannelSummary,
@@ -162,8 +163,7 @@ def analyze_midi(
                     numerator=msg.numerator,
                     denominator=msg.denominator,
                 )
-                if not time_sigs or time_sigs[-1].signature != sig.signature:
-                    time_sigs.append(sig)
+                time_sigs.append(sig)
             elif msg.type == "key_signature":
                 key_sigs.append(KeySig(tick=tick, beat=round(tick / tpb, 2), key=msg.key))
             elif msg.type == "control_change" and msg.control == 0:
@@ -177,9 +177,25 @@ def analyze_midi(
     tempo_timeline = build_tempo_timeline(raw_tempos, tpb)
     duration_seconds = round(tick_to_seconds(total_ticks, tempo_timeline, tpb), 2)
 
-    beats_per_bar = time_sigs[0].numerator if time_sigs else 4
-    ticks_per_bar = tpb * beats_per_bar
-    duration_bars = max(1, int((total_ticks / tpb) / beats_per_bar))
+    # Normalize meter declarations chronologically.
+    meter_by_tick = {sig.tick: sig for sig in time_sigs}
+    time_sigs = []
+
+    for _, sig in sorted(meter_by_tick.items()):
+        if time_sigs and time_sigs[-1].signature == sig.signature:
+            continue
+        time_sigs.append(sig)
+
+    measure_map = build_measure_map(
+        tpb,
+        total_ticks,
+        (
+            (sig.tick, sig.numerator, sig.denominator)
+            for sig in time_sigs
+        ),
+    )
+
+    duration_bars = measure_map.bar_count
 
     # Pass 2: collect note events across all tracks
     raw_notes: list[tuple[int, int, int, int, int, float, float, int]] = []
@@ -202,7 +218,7 @@ def analyze_midi(
                     start_sec = tick_to_seconds(start_tick, tempo_timeline, tpb)
                     end_sec = tick_to_seconds(tick, tempo_timeline, tpb)
                     dur_sec = max(0.001, end_sec - start_sec)
-                    bar = int(start_tick // ticks_per_bar) if ticks_per_bar > 0 else 0
+                    bar = measure_map.tick_to_bar(start_tick)
                     raw_notes.append((
                         msg.channel,
                         msg.note,
@@ -252,7 +268,7 @@ def analyze_midi(
     if len(notes_arr) > 0:
         max_bar = int(notes_arr["bar"].max())
         for start_bar in range(0, max_bar + 1, chunk_bars):
-            end_bar = start_bar + chunk_bars
+            end_bar = min(start_bar + chunk_bars, duration_bars)
             mask = (notes_arr["bar"] >= start_bar) & (notes_arr["bar"] < end_bar)
             sec_notes = notes_arr[mask]
             if len(sec_notes) == 0:
@@ -296,6 +312,7 @@ def analyze_midi(
         channels=channels,
         sections=sections,
         notes=notes_arr,
+        measure_map=measure_map,
     )
 
     apply_soundfont_stack(doc, sf_stack)

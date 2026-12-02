@@ -8,11 +8,35 @@ from typing import Optional
 import numpy as np
 
 from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
+from midi_studio.engine.midi_reader import tick_to_seconds
 from midi_studio.models import MidiDocument
 
 
 def _sec_to_bar_1(sec: float, doc: Optional[MidiDocument]) -> int:
     """Map a timestamp in seconds to a 1-based bar number."""
+    if doc is not None and doc.measure_map is not None:
+        measure_map = doc.measure_map
+        lo = 0
+        hi = measure_map.bar_count
+
+        # Binary search the measure boundaries in elapsed time.
+        # This avoids rounding timestamps to adjacent MIDI ticks.
+        while lo < hi:
+            mid = (lo + hi) // 2
+
+            boundary_sec = tick_to_seconds(
+                measure_map.bar_start_tick(mid),
+                doc.tempo_map,
+                doc.ticks_per_beat,
+            )
+
+            if boundary_sec <= sec:
+                lo = mid + 1
+            else:
+                hi = mid
+
+        return max(1, min(lo, measure_map.bar_count))
+
     if doc is not None and len(doc.notes) > 0:
         starts = doc.notes["start_sec"]
         bars = doc.notes["bar"]

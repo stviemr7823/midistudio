@@ -8,6 +8,8 @@ from typing import Any, Optional
 
 import numpy as np
 
+from midi_studio.engine.measure_map import MeasureMap
+
 # Structured NumPy dtype for fast sliding-window slicing in the 3D viewport.
 NOTE_DTYPE = np.dtype([
     ("channel", np.uint8),
@@ -119,6 +121,7 @@ class MidiDocument:
     brief_text: str = ""
     notes: np.ndarray = field(default_factory=empty_notes_array)
     errors: list[str] = field(default_factory=list)
+    measure_map: Optional[MeasureMap] = None
 
 
 @dataclass(slots=True)

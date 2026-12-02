@@ -455,6 +455,14 @@ class MainWindow(QMainWindow):
         if self.live_player.poll_finished():
             return
         tick = self.live_player.current_tick()
+
+        # Keep musical position within the score while
+        # FluidSynth completes its natural release tail.
+        measure_map = self.active_doc.measure_map
+
+        if measure_map is not None:
+            tick = max(0, min(tick, measure_map.total_ticks))
+
         sec = tick_to_seconds(tick, self.active_doc.tempo_map, self.active_doc.ticks_per_beat)
         bar, beat = self._tick_to_bar_beat(tick, self.active_doc)
         self.transport.set_position(sec, bar, beat)
@@ -464,7 +472,16 @@ class MainWindow(QMainWindow):
         self._sync_timer.stop()
         self.transport.set_playing(False)
         if self.active_doc is not None:
-            self.transport.set_position(self.active_doc.duration_seconds, self.active_doc.duration_bars, 1)
+            doc = self.active_doc
+            if doc.measure_map is not None:
+                bar, beat = doc.measure_map.tick_to_bar_beat(
+                    doc.measure_map.total_ticks
+                )
+            else:
+                bar, beat = doc.duration_bars, 1
+            self.transport.set_position(
+                doc.duration_seconds, bar, beat
+            )
 
     def _on_mix_state_changed(self, vis: list[bool], muted: list[bool], solo: list[bool]) -> None:
         self.live_player.set_channel_mix(muted, solo)
@@ -475,6 +492,9 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _tick_to_bar_beat(tick: int, doc: MidiDocument) -> tuple[int, int]:
+        if doc.measure_map is not None:
+            return doc.measure_map.tick_to_bar_beat(tick)
+
         beats_per_bar = doc.time_signatures[0].numerator if doc.time_signatures else 4
         total_beats = tick / max(1, doc.ticks_per_beat)
         bar = int(total_beats // beats_per_bar) + 1
