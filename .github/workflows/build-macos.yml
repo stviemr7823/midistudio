@@ -1,0 +1,43 @@
+name: Build macOS App
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Homebrew packages
+        run: |
+          brew update
+          brew install fluid-synth ffmpeg python@3.12
+
+      - name: Set up Python & build dependencies
+        run: |
+          python3.12 -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --upgrade pip
+          pip install -e . pyinstaller
+
+      - name: Build .app with PyInstaller
+        run: |
+          source .venv/bin/activate
+          pyinstaller --clean --noconfirm MidiStudio.spec
+
+      - name: Package zipped .app
+        run: |
+          mkdir -p release
+          ditto -c -k --sequesterRsrc --keepParent "dist/MIDI Studio.app" "release/MIDI-Studio-macOS.zip"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIDI-Studio-macOS
+          path: release/MIDI-Studio-macOS.zip
+          retention-days: 30
