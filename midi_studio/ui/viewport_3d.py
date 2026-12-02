@@ -1,0 +1,494 @@
+"""OpenGL 3.3 Core 3D sequence viewport with GPU-instanced note bars."""
+
+from __future__ import annotations
+
+import ctypes
+import math
+from typing import Optional
+
+import numpy as np
+from OpenGL.GL import (
+    GL_ARRAY_BUFFER,
+    GL_BLEND,
+    GL_COLOR_BUFFER_BIT,
+    GL_DEPTH_BUFFER_BIT,
+    GL_DEPTH_TEST,
+    GL_DYNAMIC_DRAW,
+    GL_FALSE,
+    GL_FLOAT,
+    GL_LINES,
+    GL_ONE_MINUS_SRC_ALPHA,
+    GL_SRC_ALPHA,
+    GL_STATIC_DRAW,
+    GL_TRIANGLES,
+    glBindBuffer,
+    glBindVertexArray,
+    glBlendFunc,
+    glBufferData,
+    glClear,
+    glClearColor,
+    glDeleteBuffers,
+    glDeleteProgram,
+    glDeleteVertexArrays,
+    glDepthMask,
+    glDrawArrays,
+    glDrawArraysInstanced,
+    glEnable,
+    glEnableVertexAttribArray,
+    glGenBuffers,
+    glGenVertexArrays,
+    glGetUniformLocation,
+    glLineWidth,
+    glUniformMatrix4fv,
+    glUseProgram,
+    glVertexAttribDivisor,
+    glVertexAttribPointer,
+    glViewport,
+)
+from OpenGL.GL.shaders import compileProgram, compileShader
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QMouseEvent, QWheelEvent
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
+
+from midi_studio.models import MidiDocument
+
+# ── Shaders (OpenGL 3.3 Core) ────────────────────────────────────────────────
+
+_BAR_VERT = """
+#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec3 aInstPos;
+layout(location = 3) in vec3 aInstScale;
+layout(location = 4) in vec4 aInstColor;
+
+uniform mat4 uVP;
+
+out vec4 vColor;
+out float vShade;
+
+void main() {
+    vec3 worldPos = aPos * aInstScale + aInstPos;
+    gl_Position = uVP * vec4(worldPos, 1.0);
+    vColor = aInstColor;
+    // Soft directional shading so 3D bars read clearly against black
+    vec3 lightDir = normalize(vec3(0.35, 0.85, 0.4));
+    vShade = 0.55 + 0.45 * max(dot(aNormal, lightDir), 0.0);
+}
+"""
+
+_BAR_FRAG = """
+#version 330 core
+in vec4 vColor;
+in float vShade;
+out vec4 FragColor;
+
+void main() {
+    FragColor = vec4(vColor.rgb * vShade, vColor.a);
+}
+"""
+
+_LINE_VERT = """
+#version 330 core
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec4 aColor;
+
+uniform mat4 uVP;
+out vec4 vColor;
+
+void main() {
+    gl_Position = uVP * vec4(aPos, 1.0);
+    vColor = aColor;
+}
+"""
+
+_LINE_FRAG = """
+#version 330 core
+in vec4 vColor;
+out vec4 FragColor;
+
+void main() {
+    FragColor = vColor;
+}
+"""
+
+
+# ── Unit cube geometry (36 vertices: pos3 + normal3) ─────────────────────────
+
+def _unit_cube_vertices() -> np.ndarray:
+    """Unit cube centered in X/Z [-0.5, 0.5] and resting on Y [0.0, 1.0]."""
+    faces = [
+        # Top (+Y)
+        ([(-0.5, 1, -0.5), (-0.5, 1, 0.5), (0.5, 1, 0.5),
+          (-0.5, 1, -0.5), (0.5, 1, 0.5), (0.5, 1, -0.5)], (0, 1, 0)),
+        # Bottom (-Y)
+        ([(-0.5, 0, -0.5), (0.5, 0, 0.5), (-0.5, 0, 0.5),
+          (-0.5, 0, -0.5), (0.5, 0, -0.5), (0.5, 0, 0.5)], (0, -1, 0)),
+        # Front (+Z)
+        ([(-0.5, 0, 0.5), (0.5, 0, 0.5), (0.5, 1, 0.5),
+          (-0.5, 0, 0.5), (0.5, 1, 0.5), (-0.5, 1, 0.5)], (0, 0, 1)),
+        # Back (-Z)
+        ([(0.5, 0, -0.5), (-0.5, 0, -0.5), (-0.5, 1, -0.5),
+          (0.5, 0, -0.5), (-0.5, 1, -0.5), (0.5, 1, -0.5)], (0, 0, -1)),
+        # Right (+X)
+        ([(0.5, 0, 0.5), (0.5, 0, -0.5), (0.5, 1, -0.5),
+          (0.5, 0, 0.5), (0.5, 1, -0.5), (0.5, 1, 0.5)], (1, 0, 0)),
+        # Left (-X)
+        ([(-0.5, 0, -0.5), (-0.5, 0, 0.5), (-0.5, 1, 0.5),
+          (-0.5, 0, -0.5), (-0.5, 1, 0.5), (-0.5, 1, -0.5)], (-1, 0, 0)),
+    ]
+    data: list[float] = []
+    for verts, norm in faces:
+        for v in verts:
+            data.extend(v)
+            data.extend(norm)
+    return np.array(data, dtype=np.float32)
+
+
+# ── Minimal 4x4 matrix math (column-major for OpenGL) ────────────────────────
+
+def _perspective(fov_deg: float, aspect: float, near: float, far: float) -> np.ndarray:
+    f = 1.0 / math.tan(math.radians(fov_deg) * 0.5)
+    m = np.zeros((4, 4), dtype=np.float32)
+    m[0, 0] = f / max(aspect, 1e-4)
+    m[1, 1] = f
+    m[2, 2] = (far + near) / (near - far)
+    m[2, 3] = (2.0 * far * near) / (near - far)
+    m[3, 2] = -1.0
+    return m
+
+
+def _look_at(eye: np.ndarray, target: np.ndarray, up: np.ndarray) -> np.ndarray:
+    f = target - eye
+    f = f / max(float(np.linalg.norm(f)), 1e-6)
+    s = np.cross(f, up)
+    s = s / max(float(np.linalg.norm(s)), 1e-6)
+    u = np.cross(s, f)
+
+    m = np.eye(4, dtype=np.float32)
+    m[0, :3] = s
+    m[1, :3] = u
+    m[2, :3] = -f
+    m[0, 3] = -float(np.dot(s, eye))
+    m[1, 3] = -float(np.dot(u, eye))
+    m[2, 3] = float(np.dot(f, eye))
+    return m
+
+
+def _velocity_color(vel: float) -> tuple[float, float, float]:
+    """Velocity heat map: pp (blue/teal) -> mp-mf (emerald/cyan) -> f-ff (amber/red)."""
+    if vel <= 45.0:
+        t = vel / 45.0
+        return (0.12 + 0.08 * t, 0.35 + 0.40 * t, 0.85 + 0.10 * t)
+    if vel <= 85.0:
+        t = (vel - 45.0) / 40.0
+        return (0.20 + 0.15 * t, 0.75 + 0.15 * t, 0.95 - 0.55 * t)
+    t = min(1.0, (vel - 85.0) / 42.0)
+    return (0.95 + 0.05 * t, 0.65 - 0.45 * t, 0.18 - 0.10 * t)
+
+
+# ── Viewport Widget ──────────────────────────────────────────────────────────
+
+class SequenceViewport3D(QOpenGLWidget):
+    """3D sliding-window MIDI graph rendered with OpenGL 3.3 Core instancing."""
+
+    WINDOW_BACK_SEC = 2.0
+    WINDOW_AHEAD_SEC = 10.0
+    TIME_SCALE = 1.6          # world units per second along X
+    LANE_SPACING = 0.95       # world units between 16 channels along Z
+    MAX_BAR_HEIGHT = 3.2      # world units for velocity 127
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(480, 260)
+
+        self._doc: Optional[MidiDocument] = None
+        self._start_secs: np.ndarray = np.zeros(0, dtype=np.float64)
+        self._playhead_sec: float = 0.0
+        self._is_playing: bool = False
+
+        self._visible: list[bool] = [True] * 16
+        self._muted: list[bool] = [False] * 16
+        self._solo: list[bool] = [False] * 16
+
+        # Camera state (spherical orbit around playhead center)
+        self._camera_mode: str = "Top-Down Orbit"
+        self._yaw_deg: float = -22.0
+        self._pitch_deg: float = 58.0
+        self._distance: float = 21.0
+        self._last_mouse: Optional[QPointF] = None
+
+        # OpenGL handles
+        self._bar_prog: int = 0
+        self._line_prog: int = 0
+        self._bar_vao: int = 0
+        self._cube_vbo: int = 0
+        self._inst_vbo: int = 0
+        self._line_vao: int = 0
+        self._line_vbo: int = 0
+        self._gl_ready: bool = False
+
+    # ── Public API ────────────────────────────────────────────────────────────
+
+    def set_document(self, doc: Optional[MidiDocument]) -> None:
+        self._doc = doc
+        self._start_secs = doc.notes["start_sec"] if doc is not None and len(doc.notes) else np.zeros(0, dtype=np.float64)
+        self._playhead_sec = 0.0
+        self.update()
+
+    def set_playhead(self, sec: float, playing: bool = False) -> None:
+        self._playhead_sec = max(0.0, sec)
+        self._is_playing = playing
+        if playing and self._camera_mode == "Top-Down Orbit":
+            self._yaw_deg = (self._yaw_deg + 0.12) % 360.0
+        self.update()
+
+    def set_channel_mix(self, visible: list[bool], muted: list[bool], solo: list[bool]) -> None:
+        self._visible = list(visible[:16])
+        self._muted = list(muted[:16])
+        self._solo = list(solo[:16])
+        self.update()
+
+    def set_camera_mode(self, mode: str) -> None:
+        self._camera_mode = mode
+        if mode == "Static Top-Down":
+            self._yaw_deg = 0.0
+            self._pitch_deg = 62.0
+        elif mode == "Top-Down Orbit":
+            self._pitch_deg = 58.0
+        self.update()
+
+    # ── Mouse interaction (orbit + zoom) ──────────────────────────────────────
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._last_mouse = event.position()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._last_mouse is None:
+            return
+        delta = event.position() - self._last_mouse
+        self._last_mouse = event.position()
+        self._yaw_deg = (self._yaw_deg + delta.x() * 0.4) % 360.0
+        self._pitch_deg = max(12.0, min(85.0, self._pitch_deg + delta.y() * 0.35))
+        self.update()
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._last_mouse = None
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y() / 120.0
+        self._distance = max(8.0, min(48.0, self._distance - delta * 1.5))
+        self.update()
+
+    # ── OpenGL lifecycle ──────────────────────────────────────────────────────
+
+    def initializeGL(self) -> None:
+        glClearColor(0.0, 0.0, 0.0, 1.0)
+        glEnable(GL_DEPTH_TEST)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+        self._bar_prog = compileProgram(
+            compileShader(_BAR_VERT, 0x8B31),  # GL_VERTEX_SHADER
+            compileShader(_BAR_FRAG, 0x8B30),  # GL_FRAGMENT_SHADER
+        )
+        self._line_prog = compileProgram(
+            compileShader(_LINE_VERT, 0x8B31),
+            compileShader(_LINE_FRAG, 0x8B30),
+        )
+
+        # Bar VAO + static unit cube VBO + dynamic instance VBO
+        cube = _unit_cube_vertices()
+        self._bar_vao = glGenVertexArrays(1)
+        self._cube_vbo = glGenBuffers(1)
+        self._inst_vbo = glGenBuffers(1)
+
+        glBindVertexArray(self._bar_vao)
+
+        glBindBuffer(GL_ARRAY_BUFFER, self._cube_vbo)
+        glBufferData(GL_ARRAY_BUFFER, cube.nbytes, cube, GL_STATIC_DRAW)
+        stride = 6 * 4
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(1)
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, ctypes.c_void_p(12))
+
+        # Instance buffer: pos(3) + scale(3) + color(4) = 10 floats (40 bytes)
+        glBindBuffer(GL_ARRAY_BUFFER, self._inst_vbo)
+        glBufferData(GL_ARRAY_BUFFER, 40, None, GL_DYNAMIC_DRAW)
+        inst_stride = 10 * 4
+        glEnableVertexAttribArray(2)
+        glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, inst_stride, ctypes.c_void_p(0))
+        glVertexAttribDivisor(2, 1)
+
+        glEnableVertexAttribArray(3)
+        glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, inst_stride, ctypes.c_void_p(12))
+        glVertexAttribDivisor(3, 1)
+
+        glEnableVertexAttribArray(4)
+        glVertexAttribPointer(4, 4, GL_FLOAT, GL_FALSE, inst_stride, ctypes.c_void_p(24))
+        glVertexAttribDivisor(4, 1)
+
+        # Line VAO + dynamic VBO (pos3 + color4 = 7 floats)
+        self._line_vao = glGenVertexArrays(1)
+        self._line_vbo = glGenBuffers(1)
+        glBindVertexArray(self._line_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self._line_vbo)
+        glBufferData(GL_ARRAY_BUFFER, 28, None, GL_DYNAMIC_DRAW)
+        line_stride = 7 * 4
+        glEnableVertexAttribArray(0)
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, line_stride, ctypes.c_void_p(0))
+        glEnableVertexAttribArray(1)
+        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, line_stride, ctypes.c_void_p(12))
+
+        glBindVertexArray(0)
+        self._gl_ready = True
+
+    def resizeGL(self, w: int, h: int) -> None:
+        glViewport(0, 0, max(1, w), max(1, h))
+
+    def paintGL(self) -> None:
+        if not self._gl_ready:
+            return
+
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+
+        aspect = self.width() / max(1, self.height())
+        vp = self._compute_vp_matrix(aspect)
+
+        self._draw_grid_and_playhead(vp)
+        self._draw_note_bars(vp)
+
+    # ── Rendering helpers ─────────────────────────────────────────────────────
+
+    def _compute_vp_matrix(self, aspect: float) -> np.ndarray:
+        yaw = math.radians(self._yaw_deg)
+        pitch = math.radians(self._pitch_deg)
+        target = np.array([3.0, 0.5, 0.0], dtype=np.float32)
+
+        horiz = self._distance * math.cos(pitch)
+        eye = np.array([
+            target[0] + horiz * math.sin(yaw),
+            target[1] + self._distance * math.sin(pitch),
+            target[2] + horiz * math.cos(yaw),
+        ], dtype=np.float32)
+        up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+
+        proj = _perspective(45.0, aspect, 0.1, 150.0)
+        view = _look_at(eye, target, up)
+        return (proj @ view).astype(np.float32)
+
+    def _draw_grid_and_playhead(self, vp: np.ndarray) -> None:
+        x_min = -self.WINDOW_BACK_SEC * self.TIME_SCALE
+        x_max = self.WINDOW_AHEAD_SEC * self.TIME_SCALE
+        z_half = 7.5 * self.LANE_SPACING
+
+        verts: list[float] = []
+
+        # 16 channel lane lines
+        for ch in range(16):
+            z = (ch - 7.5) * self.LANE_SPACING
+            alpha = 0.22 if self._visible[ch] else 0.06
+            col = (0.45, 0.45, 0.50, alpha)
+            verts.extend([x_min, 0.0, z, *col, x_max, 0.0, z, *col])
+
+        # Scrolling 1-second time markers
+        first_sec = math.floor(self._playhead_sec - self.WINDOW_BACK_SEC)
+        last_sec = math.ceil(self._playhead_sec + self.WINDOW_AHEAD_SEC)
+        for sec in range(max(0, first_sec), last_sec + 1):
+            x = (sec - self._playhead_sec) * self.TIME_SCALE
+            if x_min <= x <= x_max:
+                col = (0.28, 0.28, 0.34, 0.28) if sec % 4 == 0 else (0.18, 0.18, 0.22, 0.16)
+                verts.extend([x, 0.0, -z_half, *col, x, 0.0, z_half, *col])
+
+        # Glowing playhead line at X = 0
+        ph_col = (1.0, 0.92, 0.65, 0.85)
+        verts.extend([0.0, 0.01, -z_half - 0.5, *ph_col, 0.0, 0.01, z_half + 0.5, *ph_col])
+        verts.extend([0.0, self.MAX_BAR_HEIGHT + 0.2, -z_half - 0.5, 1.0, 0.92, 0.65, 0.25,
+                      0.0, self.MAX_BAR_HEIGHT + 0.2, z_half + 0.5, 1.0, 0.92, 0.65, 0.25])
+
+        line_arr = np.array(verts, dtype=np.float32)
+
+        glUseProgram(self._line_prog)
+        loc = glGetUniformLocation(self._line_prog, "uVP")
+        glUniformMatrix4fv(loc, 1, GL_FALSE, vp.T)
+
+        glBindVertexArray(self._line_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self._line_vbo)
+        glBufferData(GL_ARRAY_BUFFER, line_arr.nbytes, line_arr, GL_DYNAMIC_DRAW)
+        glLineWidth(1.0)
+        glDrawArrays(GL_LINES, 0, len(line_arr) // 7)
+        glBindVertexArray(0)
+
+    def _draw_note_bars(self, vp: np.ndarray) -> None:
+        if self._doc is None or len(self._doc.notes) == 0:
+            return
+
+        notes = self._doc.notes
+        t_min = self._playhead_sec - self.WINDOW_BACK_SEC - 4.0  # lookback for long held notes
+        t_max = self._playhead_sec + self.WINDOW_AHEAD_SEC
+
+        lo = int(np.searchsorted(self._start_secs, t_min, side="left"))
+        hi = int(np.searchsorted(self._start_secs, t_max, side="right"))
+        if lo >= hi:
+            return
+
+        window_notes = notes[lo:hi]
+        any_solo = any(self._solo)
+        instances: list[float] = []
+
+        for n in window_notes:
+            ch = int(n["channel"])
+            if not (0 <= ch < 16) or not self._visible[ch]:
+                continue
+
+            start_s = float(n["start_sec"])
+            dur_s = float(n["duration_sec"])
+            end_s = start_s + dur_s
+            if end_s < self._playhead_sec - self.WINDOW_BACK_SEC:
+                continue
+
+            vel = float(n["velocity"])
+            silenced = (not self._solo[ch]) if any_solo else self._muted[ch]
+
+            x_start = (start_s - self._playhead_sec) * self.TIME_SCALE
+            width = max(0.08, dur_s * self.TIME_SCALE)
+            x_center = x_start + width * 0.5
+            z = (ch - 7.5) * self.LANE_SPACING
+
+            height = max(0.08, (vel / 127.0) * self.MAX_BAR_HEIGHT)
+            if silenced:
+                height *= 0.25
+
+            r, g, b = _velocity_color(vel)
+            alpha = 0.28 if silenced else 0.92
+
+            # Bright white/gold highlight as the note crosses the playhead
+            if not silenced and start_s <= self._playhead_sec <= end_s:
+                r, g, b = 1.0, 0.96, 0.78
+                alpha = 1.0
+                height *= 1.08
+
+            instances.extend([
+                x_center, 0.0, z,
+                width, height, 0.42,
+                r, g, b, alpha,
+            ])
+
+        if not instances:
+            return
+
+        inst_arr = np.array(instances, dtype=np.float32)
+        count = len(inst_arr) // 10
+
+        glUseProgram(self._bar_prog)
+        loc = glGetUniformLocation(self._bar_prog, "uVP")
+        glUniformMatrix4fv(loc, 1, GL_FALSE, vp.T)
+
+        glBindVertexArray(self._bar_vao)
+        glBindBuffer(GL_ARRAY_BUFFER, self._inst_vbo)
+        glBufferData(GL_ARRAY_BUFFER, inst_arr.nbytes, inst_arr, GL_DYNAMIC_DRAW)
+        glDrawArraysInstanced(GL_TRIANGLES, 0, 36, count)
+        glBindVertexArray(0)
