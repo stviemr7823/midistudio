@@ -1,0 +1,1 @@
+"""Deterministic musical analysis equipment."""
