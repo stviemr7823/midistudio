@@ -14,7 +14,7 @@ from midi_studio.engine.measure_map import (
     MeasureMap,
     build_measure_map,
 )
-from midi_studio.models import (
+from midi_studio.midi.models import (
     NOTE_DTYPE,
     KeySig,
     TempoPoint,
