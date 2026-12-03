@@ -8,8 +8,12 @@ from typing import Optional
 import numpy as np
 
 from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
-from midi_studio.engine.midi_reader import tick_to_seconds
+from midi_studio.midi.source import tick_to_seconds
 from midi_studio.models import MidiDocument
+from midi_studio.audio.acoustic_measurement import (
+    measure_waveform,
+    _lowpass_mono,
+)
 
 
 def _sec_to_bar_1(sec: float, doc: Optional[MidiDocument]) -> int:
@@ -48,18 +52,6 @@ def _sec_to_bar_1(sec: float, doc: Optional[MidiDocument]) -> int:
     return max(1, int(sec // 2.0) + 1)
 
 
-def _lowpass_mono(mono: np.ndarray, sample_rate: int, cutoff_hz: float = 180.0) -> np.ndarray:
-    if mono.size == 0:
-        return mono
-    rc = 1.0 / (2.0 * math.pi * max(10.0, min(cutoff_hz, sample_rate * 0.45)))
-    dt = 1.0 / max(1, sample_rate)
-    alpha = dt / (rc + dt)
-    out = np.empty_like(mono, dtype=np.float64)
-    y = 0.0
-    for i in range(mono.size):
-        y = y + alpha * (float(mono[i]) - y)
-        out[i] = y
-    return out
 
 
 def run_acoustic_checks(
@@ -68,17 +60,12 @@ def run_acoustic_checks(
     doc: Optional[MidiDocument] = None,
 ) -> list[Diagnostic]:
     """Run Tier 2 acoustic diagnostics on float64 samples of shape (N, C) or (N,)."""
-    if sample_rate <= 0:
+    measurement = measure_waveform(samples, sample_rate)
+    if measurement is None:
         return []
 
-    arr = np.asarray(samples, dtype=np.float64)
-    if arr.ndim == 1:
-        arr = arr[:, None]
-    if arr.shape[0] == 0 or arr.shape[1] == 0:
-        return []
-
-    n_frames = arr.shape[0]
-    peak_all = float(np.max(np.abs(arr)))
+    n_frames = measurement.n_frames
+    peak_all = measurement.peak
     if peak_all < 1e-4:
         return coalesce_diagnostics([
             Diagnostic(
@@ -95,18 +82,11 @@ def run_acoustic_checks(
 
     findings: list[Diagnostic] = []
 
-    # Analyze in ~0.25s blocks for time/bar localization
-    hop = max(1, sample_rate // 4)
-    mono = np.mean(arr, axis=1)
-    low_mono = _lowpass_mono(mono, sample_rate, cutoff_hz=180.0)
-
-    for start_idx in range(0, n_frames, hop):
-        end_idx = min(n_frames, start_idx + hop)
-        block = arr[start_idx:end_idx]
-        t_sec = start_idx / sample_rate
+    for block in measurement.blocks:
+        t_sec = block.time_sec
         bar_1 = _sec_to_bar_1(t_sec, doc)
 
-        block_peak = float(np.max(np.abs(block)))
+        block_peak = block.peak
         if block_peak >= 0.999:
             findings.append(
                 Diagnostic(
@@ -135,13 +115,9 @@ def run_acoustic_checks(
                 )
             )
 
-        # Low-end buildup check (<180 Hz energy share vs total RMS)
-        m_seg = mono[start_idx:end_idx]
-        l_seg = low_mono[start_idx:end_idx]
-        rms_total = float(np.sqrt(np.mean(m_seg * m_seg)))
-        if rms_total > 0.03:
-            rms_low = float(np.sqrt(np.mean(l_seg * l_seg)))
-            low_ratio = rms_low / max(rms_total, 1e-9)
+        # Existing low-pass RMS ratio diagnostic.
+        if block.low_ratio is not None:
+            low_ratio = block.low_ratio
             if low_ratio > 0.78:
                 findings.append(
                     Diagnostic(
