@@ -45,6 +45,7 @@ from midi_studio.engine.playability import run_playability
 from midi_studio.ui.problems_panel import ProblemsPanel
 from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
 from midi_studio.ui.viewport_tabs import TabbedViewport3D
+from midi_studio.ui.analysis_context import AnalysisContextDialog
 
 
 class _MidiLoadWorker(QObject):
@@ -138,6 +139,22 @@ class MainWindow(QMainWindow):
         self.stop_act.setEnabled(False)
         self.stop_act.triggered.connect(self._stop_playback)
         playback_menu.addAction(self.stop_act)
+
+        analysis_menu = menu_bar.addMenu("&Analysis")
+
+        self.analyze_composition_act = QAction(
+            "Analyze Composition...", self
+        )
+
+        self.analyze_composition_act.setEnabled(False)
+
+        self.analyze_composition_act.triggered.connect(
+            self.show_analysis_context
+        )
+
+        analysis_menu.addAction(
+            self.analyze_composition_act
+        )
 
         help_menu = menu_bar.addMenu("&Help")
         about_act = QAction("&About MIDI Studio", self)
@@ -296,6 +313,7 @@ class MainWindow(QMainWindow):
 
         self._stop_playback()
         self.active_midi_path = path
+        self.analyze_composition_act.setEnabled(False)
         self.score_overview.title_lbl.setText(f"Loading {path.name}...")
         self.log.appendPlainText(f"Analyzing MIDI: {path}")
 
@@ -344,6 +362,10 @@ class MainWindow(QMainWindow):
             self._load_thread.deleteLater()
             self._load_thread = None
         self._load_worker = None
+
+        self.analyze_composition_act.setEnabled(
+            self.active_doc is not None
+        )
 
     def _on_diagnostic_selected(self, diag: Diagnostic) -> None:
         self._seek_playback(diag.time_sec)
@@ -476,6 +498,32 @@ class MainWindow(QMainWindow):
         self.live_player.apply_synth_config(self.render_tabs.to_synth_config())
 
     # ── Export & Queue ────────────────────────────────────────────────────────
+
+    def show_analysis_context(self) -> None:
+        if self.active_doc is None:
+            return
+
+        if self._load_thread is not None:
+            return
+
+        # Use the successfully loaded document, rather
+        # than the path of a potentially failed load.
+        path = Path(self.active_doc.filepath)
+
+        try:
+            dialog = AnalysisContextDialog(
+                path, parent=self
+            )
+
+            dialog.exec()
+            dialog.deleteLater()
+
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Analysis Context",
+                str(exc),
+            )
 
     def export_brief_dialog(self) -> None:
         if self.active_doc is None:
