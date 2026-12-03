@@ -15,7 +15,7 @@ from midi_studio.models import RenderOptions, SynthConfig
 from midi_studio.engine.acoustic_checks import run_acoustic_checks
 from midi_studio.engine.diagnostics import Diagnostic
 from midi_studio.engine.dry_wav_cache import DryWavCache
-from midi_studio.engine.post_fx import PostFxParams, apply_post_fx, read_wav_float64, write_wav_pcm16
+from midi_studio.engine.post_fx import read_wav_float64
 from midi_studio.models import MidiDocument, RenderOptions, SynthConfig
 from midi_studio.platform_env import find_fluidsynth_cli, find_mp3_encoder
 
@@ -80,7 +80,7 @@ class BatchRenderRunner(QObject):
         self._active_options: Optional[RenderOptions] = None
         self._fs_bin: str = "fluidsynth"
         self.dry_wav_cache: Optional[DryWavCache] = None
-        self.post_fx_params: PostFxParams = PostFxParams()
+        self._active_doc: Optional[MidiDocument] = None
 
     @property
     def is_running(self) -> bool:
@@ -355,21 +355,18 @@ class BatchRenderRunner(QObject):
                             shutil.copy2(wav_file, cached_dry)
                         except OSError:
                             pass
-                self.process_wav_and_analyze(job.midi_path, wav_file)
+                self.analyze_rendered_wav(job.midi_path, wav_file)
         self._completed += 1
         self.progress_changed.emit(self._completed, self._total)
         self.job_finished.emit(job.midi_path, success)
         self._next_job()
 
-    def process_wav_and_analyze(self, midi_path: str, wav_path: Path) -> None:
-        """Apply current PostFxParams to a WAV file and emit Tier 2 acoustic diagnostics."""
+    def analyze_rendered_wav(self, midi_path: str, wav_path: Path) -> None:
+        """Read a rendered WAV without modifying it and emit acoustic diagnostics."""
         if not wav_path.is_file():
             return
         samples, sr = read_wav_float64(wav_path)
-        processed = apply_post_fx(samples, sr, self.post_fx_params)
-        if self.post_fx_params.enabled:
-            write_wav_pcm16(wav_path, processed, sr)
-        diags = run_acoustic_checks(processed, sr, doc=self._active_doc)
+        diags = run_acoustic_checks(samples, sr, doc=self._active_doc)
         self.acoustic_ready.emit(midi_path, diags)
 
     def _finish(self, msg: str) -> None:

@@ -43,8 +43,6 @@ from midi_studio.engine.instrument_profiles import load_instrument_registry
 from midi_studio.engine.playability import run_playability
 from midi_studio.ui.problems_panel import ProblemsPanel
 from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
-from midi_studio.engine.post_fx import PostFxParams
-from midi_studio.ui.post_fx_panel import PostFxPanel
 
 
 class _MidiLoadWorker(QObject):
@@ -97,9 +95,6 @@ class MainWindow(QMainWindow):
         self._check_environment()
         self.instrument_registry = load_instrument_registry()
         self._acoustic_diagnostics: list[Diagnostic] = []
-        self._last_rendered_wav: Optional[Path] = None
-        self._last_rendered_midi: Optional[str] = None
-        self._last_render_opts: Optional[RenderOptions] = None
 
     # ── Menus ─────────────────────────────────────────────────────────────────
 
@@ -192,10 +187,7 @@ class MainWindow(QMainWindow):
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)
 
-        self.tabs.addTab(self.analysis_panel, "Form & Brief")
         self.problems_panel = ProblemsPanel()
-        self.post_fx_panel = PostFxPanel()
-        self.tabs.addTab(self.post_fx_panel, "Post-FX")
         self.tabs.addTab(self.analysis_panel, "Form & Brief")
         self.tabs.addTab(self.problems_panel, "Problems (0)")
         self.tabs.addTab(self.render_tabs.files_tab, "Render Queue")
@@ -257,7 +249,6 @@ class MainWindow(QMainWindow):
         self.batch_runner.running_changed.connect(self._set_running)
         self.transport.gain_changed.connect(self._on_transport_gain_changed)
         self.problems_panel.diagnostic_selected.connect(self._on_diagnostic_selected)
-        self.post_fx_panel.params_changed.connect(self._on_post_fx_changed)
         self.batch_runner.acoustic_ready.connect(self._on_acoustic_ready)
 
     def _check_environment(self) -> None:
@@ -351,40 +342,12 @@ class MainWindow(QMainWindow):
             self._load_thread = None
         self._load_worker = None
 
-    def _refresh_diagnostics(self) -> None:
-        if self.active_doc is None:
-            self.problems_panel.set_diagnostics([])
-            self.viewport.set_diagnostics([])
-            idx = self.tabs.indexOf(self.problems_panel)
-            if idx >= 0:
-                self.tabs.setTabText(idx, "Problems (0)")
-            return
-
-        diagnostics = run_playability(self.active_doc, self.instrument_registry)
-        self.problems_panel.set_diagnostics(diagnostics)
-        self.viewport.set_diagnostics(diagnostics)
-        idx = self.tabs.indexOf(self.problems_panel)
-        if idx >= 0:
-            self.tabs.setTabText(idx, f"Problems ({len(diagnostics)})")
-
     def _on_diagnostic_selected(self, diag: Diagnostic) -> None:
         self._seek_playback(diag.time_sec)
 
     def _on_acoustic_ready(self, midi_path: str, diags: list[Diagnostic]) -> None:
-        self._last_rendered_midi = midi_path
-        out_dir = self._last_render_opts.out_dir.strip() if self._last_render_opts is not None else ""
-        base_dir = Path(out_dir) if out_dir else Path(midi_path).parent
-        candidate = base_dir / f"{Path(midi_path).stem}.wav"
-        if candidate.is_file():
-            self._last_rendered_wav = candidate
         self._acoustic_diagnostics = list(diags)
         self._refresh_diagnostics()
-
-    def _on_post_fx_changed(self, params: PostFxParams) -> None:
-        self.batch_runner.post_fx_params = params
-        if self._last_rendered_wav is not None and self._last_rendered_wav.is_file():
-            midi_key = self._last_rendered_midi or str(self._last_rendered_wav)
-            self.batch_runner.process_wav_and_analyze(midi_key, self._last_rendered_wav)
 
     def _refresh_diagnostics(self) -> None:
         if self.active_doc is None:
@@ -487,9 +450,6 @@ class MainWindow(QMainWindow):
         self.live_player.set_channel_mix(muted, solo)
         self.viewport.set_channel_mix(vis, muted, solo)
 
-    def _on_synth_config_changed(self) -> None:
-        self.live_player.apply_synth_config(self.render_tabs.to_synth_config())
-
     @staticmethod
     def _tick_to_bar_beat(tick: int, doc: MidiDocument) -> tuple[int, int]:
         if doc.measure_map is not None:
@@ -510,6 +470,7 @@ class MainWindow(QMainWindow):
 
     def _on_synth_config_changed(self) -> None:
         self.transport.set_gain(self.render_tabs.gain.value())
+        self.live_player.apply_synth_config(self.render_tabs.to_synth_config())
 
     # ── Export & Queue ────────────────────────────────────────────────────────
 
@@ -585,9 +546,7 @@ class MainWindow(QMainWindow):
             return
         midis, synth, opts = validated
         self.tabs.setCurrentWidget(self.log)
-        self._last_render_opts = opts
         self.batch_runner.set_active_document(self.active_doc)
-        self.batch_runner.post_fx_params = self.post_fx_panel.params()
         self.batch_runner.start_batch(midis, synth, opts)
 
     def _show_command(self) -> None:
