@@ -2,13 +2,10 @@
 
 from __future__ import annotations
 
-import bisect
-from collections import deque
 import warnings
 from pathlib import Path
 from typing import Optional
 
-import mido
 import numpy as np
 
 from midi_studio.engine.gm_spec import (
@@ -16,84 +13,29 @@ from midi_studio.engine.gm_spec import (
     instrument_name,
     is_percussion_channel,
 )
-from midi_studio.engine.measure_map import build_measure_map
 from midi_studio.engine.melodic_measurement import measure_melodic_motion
 from midi_studio.engine.note_activity import (
     measure_note_activity,
     measure_channel_activity,
 )
 from midi_studio.models import (
-    NOTE_DTYPE,
     ChannelSummary,
     KeySig,
     MidiDocument,
     SectionSummary,
     SoundFontStack,
-    TempoPoint,
-    TimeSig,
+)
+
+from midi_studio.midi.source import (
+    DEFAULT_TEMPO_US,
+    DEFAULT_TPB,
+    build_tempo_timeline,
+    tick_to_seconds,
+    seconds_to_tick,
+    extract_midi,
 )
 
 DEFAULT_CHUNK_BARS = 16
-DEFAULT_TEMPO_US = 500_000  # 120 BPM
-DEFAULT_TPB = 480
-
-
-def build_tempo_timeline(
-    raw_tempos: list[tuple[int, int]],
-    tpb: int,
-) -> list[TempoPoint]:
-    """Convert sorted (tick, tempo_us) pairs into an integrated TempoPoint timeline."""
-    tempos = sorted(raw_tempos, key=lambda x: x[0])
-    if not tempos or tempos[0][0] > 0:
-        tempos.insert(0, (0, DEFAULT_TEMPO_US))
-
-    # Deduplicate same-tick tempo events (keep last)
-    deduped: list[tuple[int, int]] = []
-    for tick, tempo_us in tempos:
-        if deduped and deduped[-1][0] == tick:
-            deduped[-1] = (tick, tempo_us)
-        else:
-            deduped.append((tick, tempo_us))
-
-    timeline: list[TempoPoint] = []
-    elapsed_sec = 0.0
-    prev_tick = 0
-    prev_tempo = deduped[0][1]
-
-    for tick, tempo_us in deduped:
-        if tick > prev_tick:
-            elapsed_sec += ((tick - prev_tick) / tpb) * (prev_tempo / 1_000_000.0)
-        bpm = round(60_000_000.0 / tempo_us, 1) if tempo_us > 0 else 120.0
-        timeline.append(TempoPoint(tick=tick, time_sec=elapsed_sec, bpm=bpm, tempo_us=tempo_us))
-        prev_tick = tick
-        prev_tempo = tempo_us
-
-    return timeline
-
-
-def tick_to_seconds(tick: int, timeline: list[TempoPoint], tpb: int) -> float:
-    """Convert an absolute MIDI tick to seconds using the integrated tempo timeline."""
-    if not timeline:
-        return (tick / tpb) * (DEFAULT_TEMPO_US / 1_000_000.0)
-    ticks = [pt.tick for pt in timeline]
-    idx = bisect.bisect_right(ticks, tick) - 1
-    idx = max(0, idx)
-    pt = timeline[idx]
-    return pt.time_sec + ((tick - pt.tick) / tpb) * (pt.tempo_us / 1_000_000.0)
-
-
-def seconds_to_tick(sec: float, timeline: list[TempoPoint], tpb: int) -> int:
-    """Convert a time in seconds to an absolute MIDI tick."""
-    if sec <= 0.0:
-        return 0
-    if not timeline:
-        return int(round(sec / (DEFAULT_TEMPO_US / 1_000_000.0) * tpb))
-    times = [pt.time_sec for pt in timeline]
-    idx = bisect.bisect_right(times, sec) - 1
-    idx = max(0, idx)
-    pt = timeline[idx]
-    dt = sec - pt.time_sec
-    return pt.tick + int(round(dt / (pt.tempo_us / 1_000_000.0) * tpb))
 
 
 def apply_soundfont_stack(doc: MidiDocument, sf_stack: Optional[SoundFontStack]) -> None:
@@ -138,167 +80,36 @@ def analyze_midi(
     chunk_bars: int = DEFAULT_CHUNK_BARS,
 ) -> MidiDocument:
     """Parse a MIDI file into a MidiDocument with exact timing and NumPy note array."""
-    path = Path(midi_path)
-    if not path.is_file():
-        raise FileNotFoundError(f"MIDI file not found: {path}")
+    source = extract_midi(midi_path)
 
-    mid = mido.MidiFile(str(path))
-    tpb = mid.ticks_per_beat or DEFAULT_TPB
+    path = source.filepath
+    mid = source.raw_midi
+    tpb = source.ticks_per_beat
+    duration_seconds = source.duration_seconds
+    duration_bars = source.duration_bars
+    tempo_timeline = source.tempo_map
+    time_sigs = source.time_signatures
+    key_sigs = source.key_signatures
+    measure_map = source.measure_map
+    notes_arr = source.notes
+    ch_program = source.channel_programs
+    ch_bank = source.channel_banks
+    extraction_errors = source.errors
 
-    raw_tempos: list[tuple[int, int]] = []
-    time_sigs: list[TimeSig] = []
-    key_sigs: list[KeySig] = []
-    total_ticks = 0
-
-    # Track per-channel bank/program (first program seen per channel)
-    ch_bank_msb: dict[int, int] = {}
-    ch_program: dict[int, int] = {}
-    ch_bank: dict[int, int] = {}
-
-    # Pass 1: global meta events + program/bank map
-    for track in mid.tracks:
-        tick = 0
-        for msg in track:
-            tick += msg.time
-            if msg.type == "set_tempo":
-                raw_tempos.append((tick, msg.tempo))
-            elif msg.type == "time_signature":
-                sig = TimeSig(
-                    tick=tick,
-                    beat=round(tick / tpb, 2),
-                    numerator=msg.numerator,
-                    denominator=msg.denominator,
-                )
-                time_sigs.append(sig)
-            elif msg.type == "key_signature":
-                key_sigs.append(KeySig(tick=tick, beat=round(tick / tpb, 2), key=msg.key))
-            elif msg.type == "control_change" and msg.control == 0:
-                ch_bank_msb[msg.channel] = msg.value
-            elif msg.type == "program_change":
-                if msg.channel not in ch_program:
-                    ch_program[msg.channel] = msg.program
-                    ch_bank[msg.channel] = ch_bank_msb.get(msg.channel, 0)
-        total_ticks = max(total_ticks, tick)
-
-    tempo_timeline = build_tempo_timeline(raw_tempos, tpb)
-    duration_seconds = round(tick_to_seconds(total_ticks, tempo_timeline, tpb), 2)
-
-    # Normalize meter declarations chronologically.
-    meter_by_tick = {sig.tick: sig for sig in time_sigs}
-    time_sigs = []
-
-    for _, sig in sorted(meter_by_tick.items()):
-        if time_sigs and time_sigs[-1].signature == sig.signature:
-            continue
-        time_sigs.append(sig)
-
-    measure_map = build_measure_map(
-        tpb,
-        total_ticks,
-        (
-            (sig.tick, sig.numerator, sig.denominator)
-            for sig in time_sigs
-        ),
-    )
-
-    duration_bars = measure_map.bar_count
-
-    # Pass 2: collect note events across all tracks
-    raw_notes: list[tuple[int, int, int, int, int, float, float, int]] = []
     ch_pitches: dict[int, list[int]] = {}
     ch_velocities: dict[int, list[int]] = {}
     all_velocities: list[int] = []
-    extraction_errors: list[str] = []
-
-    for track_index, track in enumerate(mid.tracks):
-        tick = 0
-
-        # Track-local FIFO pairing for overlapping
-        # notes sharing the same channel and pitch.
-        active: dict[
-            tuple[int, int],
-            deque[tuple[int, int]],
-        ] = {}
-        for msg in track:
-            tick += msg.time
-            if msg.type == "note_on" and msg.velocity > 0:
-                key = (msg.channel, msg.note)
-                pending = active.setdefault(key, deque())
-
-                if pending:
-                    extraction_errors.append(
-                        f"overlapping_note_on: track={track_index} "
-                        f"channel={msg.channel + 1} "
-                        f"pitch={msg.note} tick={tick}"
-                    )
-
-                pending.append((tick, msg.velocity))
-            elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
-                key = (msg.channel, msg.note)
-                if key in active:
-                    pending = active[key]
-                    start_tick, vel = pending.popleft()
-
-                    if not pending:
-                        del active[key]
-
-                    dur_ticks = tick - start_tick
-
-                    start_sec = tick_to_seconds(
-                        start_tick, tempo_timeline, tpb
-                    )
-                    end_sec = tick_to_seconds(
-                        tick, tempo_timeline, tpb
-                    )
-
-                    dur_sec = end_sec - start_sec
-
-                    if dur_ticks == 0:
-                        extraction_errors.append(
-                            f"zero_duration_note: track={track_index} "
-                            f"channel={msg.channel + 1} "
-                            f"pitch={msg.note} tick={tick}"
-                        )
-                    bar = measure_map.tick_to_bar(start_tick)
-                    raw_notes.append((
-                        msg.channel,
-                        msg.note,
-                        vel,
-                        start_tick,
-                        dur_ticks,
-                        start_sec,
-                        dur_sec,
-                        bar,
-                    ))
-
-                else:
-                    extraction_errors.append(
-                        f"unmatched_note_off: track={track_index} "
-                        f"channel={msg.channel + 1} "
-                        f"pitch={msg.note} tick={tick}"
-                    )
-
-        # Do not manufacture note endings at end-of-track.
-        for (channel, pitch), pending in sorted(active.items()):
-            for start_tick, _velocity in pending:
-                extraction_errors.append(
-                    f"unmatched_note_on: track={track_index} "
-                    f"channel={channel + 1} "
-                    f"pitch={pitch} tick={start_tick}"
-                )
-
-    # Sort notes by start_sec for fast binary-search slicing in the 3D viewport
-    raw_notes.sort(key=lambda n: (n[3], n[0], n[1]))
 
     # Channel statistics must follow note onset chronology,
     # not note termination or source-track collection order.
-    for note in raw_notes:
-        channel, pitch, velocity = note[:3]
+    for note in notes_arr:
+        channel = int(note['channel'])
+        pitch = int(note['pitch'])
+        velocity = int(note['velocity'])
 
         ch_pitches.setdefault(channel, []).append(pitch)
         ch_velocities.setdefault(channel, []).append(velocity)
         all_velocities.append(velocity)
-    notes_arr = np.array(raw_notes, dtype=NOTE_DTYPE) if raw_notes else np.zeros(0, dtype=NOTE_DTYPE)
 
     # Measure symbolic activity from authoritative note records.
     document_activity = measure_note_activity(notes_arr)
@@ -357,7 +168,7 @@ def analyze_midi(
                 )
             )
 
-    total_notes = len(raw_notes)
+    total_notes = len(notes_arr)
     note_density = round(total_notes / duration_bars, 2) if duration_bars > 0 else 0.0
     dynamic_range: dict[str, float] = {}
     if all_velocities:
