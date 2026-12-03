@@ -1,0 +1,1303 @@
+{
+  "schema_version": 1,
+  "library_version": "1.0.0",
+  "description": "Descriptive musical references; not executable classification rules.",
+  "profiles": [
+    {
+      "id": "binary",
+      "category": "form",
+      "name": "Binary form",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Two principal sections forming a coherent unit.",
+      "defining_characteristics": [
+        "Two-part organization"
+      ],
+      "typical_characteristics": [
+        "Sectional contrast or continuation",
+        "Repeated sections"
+      ],
+      "distinguishing_evidence": [
+        "A two-part design rather than a recurring refrain"
+      ],
+      "recognized_variations": [
+        "Continuous or sectional binary"
+      ],
+      "interpretive_cautions": [
+        "Two detected boundaries alone do not establish binary form"
+      ],
+      "related_profiles": [
+        "rounded_binary",
+        "ternary"
+      ]
+    },
+    {
+      "id": "rounded_binary",
+      "category": "form",
+      "name": "Rounded binary",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Binary design in which opening material returns within the second part.",
+      "defining_characteristics": [
+        "Two principal parts",
+        "Return of opening material in the second part"
+      ],
+      "typical_characteristics": [
+        "Tonal departure and return"
+      ],
+      "distinguishing_evidence": [
+        "Return embedded within the second part"
+      ],
+      "recognized_variations": [
+        "Partial or transformed return"
+      ],
+      "interpretive_cautions": [
+        "An ABA surface alone cannot distinguish rounded binary from ternary"
+      ],
+      "related_profiles": [
+        "binary",
+        "ternary"
+      ]
+    },
+    {
+      "id": "ternary",
+      "category": "form",
+      "name": "Ternary form",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Three-part design with a contrasting middle and return of opening material.",
+      "defining_characteristics": [
+        "A contrasting middle",
+        "Return of principal material"
+      ],
+      "typical_characteristics": [
+        "Self-contained outer sections"
+      ],
+      "distinguishing_evidence": [
+        "Substantial outer-section correspondence"
+      ],
+      "recognized_variations": [
+        "Modified return",
+        "Compound ternary"
+      ],
+      "interpretive_cautions": [
+        "Not every three-region segmentation is ternary"
+      ],
+      "related_profiles": [
+        "rounded_binary",
+        "rondo"
+      ]
+    },
+    {
+      "id": "rondo",
+      "category": "form",
+      "name": "Rondo",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "A principal refrain alternating with contrasting episodes.",
+      "defining_characteristics": [
+        "Recurring principal section",
+        "Intervening episodes"
+      ],
+      "typical_characteristics": [
+        "Tonal return of refrain"
+      ],
+      "distinguishing_evidence": [
+        "Multiple separated returns"
+      ],
+      "recognized_variations": [
+        "Five-part or seven-part rondo",
+        "Sonata-rondo"
+      ],
+      "interpretive_cautions": [
+        "A repeated short motif alone is insufficient"
+      ],
+      "related_profiles": [
+        "ternary",
+        "sonata"
+      ]
+    },
+    {
+      "id": "sonata",
+      "category": "form",
+      "name": "Sonata form",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Organization involving presentation, development or transition, and recapitulation of thematic material.",
+      "defining_characteristics": [
+        "Expository thematic organization",
+        "Recapitulation relationship"
+      ],
+      "typical_characteristics": [
+        "Tonal contrast and later resolution",
+        "Development",
+        "Coda"
+      ],
+      "distinguishing_evidence": [
+        "Thematic return with changed tonal function"
+      ],
+      "recognized_variations": [
+        "Monothematic exposition",
+        "Omitted or compressed development"
+      ],
+      "interpretive_cautions": [
+        "Exact repetition may be an exposition repeat rather than recapitulation"
+      ],
+      "related_profiles": [
+        "rondo",
+        "theme_variations"
+      ]
+    },
+    {
+      "id": "theme_variations",
+      "category": "form",
+      "name": "Theme and variations",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Successive transformations of an identifiable thematic framework.",
+      "defining_characteristics": [
+        "Recurring thematic framework",
+        "Substantial variation between statements"
+      ],
+      "typical_characteristics": [
+        "Shared phrase lengths or harmonic outline"
+      ],
+      "distinguishing_evidence": [
+        "Correspondence despite changed surface features"
+      ],
+      "recognized_variations": [
+        "Melodic, rhythmic, harmonic or character variations"
+      ],
+      "interpretive_cautions": [
+        "Exact repetition alone is not variation"
+      ],
+      "related_profiles": [
+        "passacaglia",
+        "strophic"
+      ]
+    },
+    {
+      "id": "strophic",
+      "category": "form",
+      "name": "Strophic form",
+      "scope": [
+        "composition"
+      ],
+      "description": "Repeated musical framework for successive stanzas or statements.",
+      "defining_characteristics": [
+        "Repeated sectional framework"
+      ],
+      "typical_characteristics": [
+        "Similar phrase lengths and harmonic organization"
+      ],
+      "distinguishing_evidence": [
+        "Successive returns of nearly complete sections"
+      ],
+      "recognized_variations": [
+        "Modified strophic form"
+      ],
+      "interpretive_cautions": [
+        "MIDI alone may not reveal lyrics or stanza boundaries"
+      ],
+      "related_profiles": [
+        "theme_variations",
+        "verse_chorus"
+      ]
+    },
+    {
+      "id": "through_composed",
+      "category": "form",
+      "name": "Through-composed form",
+      "scope": [
+        "composition"
+      ],
+      "description": "Progressive organization without systematic reuse of complete sections.",
+      "defining_characteristics": [
+        "Progressive sectional organization"
+      ],
+      "typical_characteristics": [
+        "Local motivic recurrence"
+      ],
+      "distinguishing_evidence": [
+        "Absence of systematic large-scale sectional return"
+      ],
+      "recognized_variations": [
+        "Recurring motives within continuous design"
+      ],
+      "interpretive_cautions": [
+        "Failure of a repetition detector is not proof of absence"
+      ],
+      "related_profiles": [
+        "strophic",
+        "sonata"
+      ]
+    },
+    {
+      "id": "fugue",
+      "category": "form",
+      "name": "Fugue",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Contrapuntal construction organized around successive subject entries.",
+      "defining_characteristics": [
+        "Subject entries in differentiated voices",
+        "Contrapuntal continuation"
+      ],
+      "typical_characteristics": [
+        "Answer, episodes, stretto"
+      ],
+      "distinguishing_evidence": [
+        "Imitative entries with overlapping independent lines"
+      ],
+      "recognized_variations": [
+        "Tonal or real answers",
+        "Multiple subjects"
+      ],
+      "interpretive_cautions": [
+        "MIDI channels are not necessarily contrapuntal voices"
+      ],
+      "related_profiles": [
+        "counterpoint",
+        "sequence"
+      ]
+    },
+    {
+      "id": "passacaglia",
+      "category": "form",
+      "name": "Passacaglia / Chaconne",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Variation design over a recurring bass or harmonic framework.",
+      "defining_characteristics": [
+        "Recurring foundational pattern",
+        "Changing upper material"
+      ],
+      "typical_characteristics": [
+        "Persistent phrase or harmonic cycle"
+      ],
+      "distinguishing_evidence": [
+        "Stable foundation across variation"
+      ],
+      "recognized_variations": [
+        "Ground bass or harmonic scheme"
+      ],
+      "interpretive_cautions": [
+        "The historical distinction between the two names is not uniform"
+      ],
+      "related_profiles": [
+        "theme_variations",
+        "ostinato"
+      ]
+    },
+    {
+      "id": "waltz",
+      "category": "dance",
+      "name": "Waltz",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Triple-meter dance with characteristic recurring pulse.",
+      "defining_characteristics": [
+        "Triple-meter dance organization"
+      ],
+      "typical_characteristics": [
+        "Bass on first beat",
+        "Accompaniment on later beats"
+      ],
+      "distinguishing_evidence": [
+        "Differentiated recurring bass and accompaniment pattern"
+      ],
+      "recognized_variations": [
+        "Viennese or slower waltz",
+        "Rubato"
+      ],
+      "interpretive_cautions": [
+        "Triple meter alone is insufficient"
+      ],
+      "related_profiles": [
+        "minuet",
+        "scherzo",
+        "mazurka"
+      ]
+    },
+    {
+      "id": "minuet",
+      "category": "dance",
+      "name": "Minuet",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Triple-meter dance traditionally associated with measured phrasing.",
+      "defining_characteristics": [
+        "Triple-meter dance organization"
+      ],
+      "typical_characteristics": [
+        "Regular phrases",
+        "Moderate character"
+      ],
+      "distinguishing_evidence": [
+        "Phrase and accent organization with dance character"
+      ],
+      "recognized_variations": [
+        "Minuet and trio",
+        "Stylized concert minuet"
+      ],
+      "interpretive_cautions": [
+        "Tempo alone cannot distinguish minuet from scherzo"
+      ],
+      "related_profiles": [
+        "waltz",
+        "scherzo"
+      ]
+    },
+    {
+      "id": "scherzo",
+      "category": "dance",
+      "name": "Scherzo",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Often lively or playful movement with varied rhythmic and sectional organization.",
+      "defining_characteristics": [
+        "Scherzo-like musical character"
+      ],
+      "typical_characteristics": [
+        "Rapid pulse",
+        "Triple meter",
+        "Contrasting trio"
+      ],
+      "distinguishing_evidence": [
+        "Rhythmic and structural contrast with recurring principal material"
+      ],
+      "recognized_variations": [
+        "Duple-meter scherzo",
+        "Scherzo without trio"
+      ],
+      "interpretive_cautions": [
+        "Character is not uniquely inferable from MIDI measurements"
+      ],
+      "related_profiles": [
+        "minuet",
+        "ternary"
+      ]
+    },
+    {
+      "id": "march",
+      "category": "dance",
+      "name": "March",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Music organized around a regular walking or marching pulse.",
+      "defining_characteristics": [
+        "Regular march-like pulse"
+      ],
+      "typical_characteristics": [
+        "Duple or quadruple meter",
+        "Recurring figures"
+      ],
+      "distinguishing_evidence": [
+        "Consistent pulse and accompaniment accents"
+      ],
+      "recognized_variations": [
+        "Compound-duple march",
+        "Slow march"
+      ],
+      "interpretive_cautions": [
+        "Duple meter alone is insufficient"
+      ],
+      "related_profiles": [
+        "polka",
+        "rock_backbeat"
+      ]
+    },
+    {
+      "id": "polka",
+      "category": "dance",
+      "name": "Polka",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Lively dance usually in duple meter.",
+      "defining_characteristics": [
+        "Duple dance organization"
+      ],
+      "typical_characteristics": [
+        "Alternating bass and chords",
+        "Regular phrases"
+      ],
+      "distinguishing_evidence": [
+        "Persistent characteristic accompaniment"
+      ],
+      "recognized_variations": [
+        "Stylized concert polka"
+      ],
+      "interpretive_cautions": [
+        "Alternating bass occurs in other dances"
+      ],
+      "related_profiles": [
+        "march",
+        "waltz"
+      ]
+    },
+    {
+      "id": "mazurka",
+      "category": "dance",
+      "name": "Mazurka",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Polish triple-meter dance family with characteristic rhythmic accents.",
+      "defining_characteristics": [
+        "Triple dance organization"
+      ],
+      "typical_characteristics": [
+        "Displaced accents",
+        "Dotted rhythms"
+      ],
+      "distinguishing_evidence": [
+        "Repeated accent patterns away from first beat"
+      ],
+      "recognized_variations": [
+        "Different regional and stylized types"
+      ],
+      "interpretive_cautions": [
+        "Velocity is not definitive accent evidence"
+      ],
+      "related_profiles": [
+        "waltz",
+        "sarabande"
+      ]
+    },
+    {
+      "id": "sarabande",
+      "category": "dance",
+      "name": "Sarabande",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Triple-meter dance often characterized in Baroque practice by measured movement.",
+      "defining_characteristics": [
+        "Triple dance organization"
+      ],
+      "typical_characteristics": [
+        "Second-beat emphasis",
+        "Slow tempo"
+      ],
+      "distinguishing_evidence": [
+        "Recurring second-beat length or accent"
+      ],
+      "recognized_variations": [
+        "Earlier lively sarabandes"
+      ],
+      "interpretive_cautions": [
+        "Not all sarabandes emphasize beat two"
+      ],
+      "related_profiles": [
+        "minuet",
+        "mazurka"
+      ]
+    },
+    {
+      "id": "gigue",
+      "category": "dance",
+      "name": "Gigue",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Lively dance often organized in compound meter.",
+      "defining_characteristics": [
+        "Gigue-like rhythmic organization"
+      ],
+      "typical_characteristics": [
+        "Compound subdivision",
+        "Imitative texture"
+      ],
+      "distinguishing_evidence": [
+        "Sustained characteristic dance subdivision"
+      ],
+      "recognized_variations": [
+        "French and Italian types",
+        "Simple-meter examples"
+      ],
+      "interpretive_cautions": [
+        "Compound meter alone is insufficient"
+      ],
+      "related_profiles": [
+        "tarantella",
+        "counterpoint"
+      ]
+    },
+    {
+      "id": "tango",
+      "category": "dance",
+      "name": "Tango",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Dance tradition with distinctive rhythmic accompaniment and phrasing.",
+      "defining_characteristics": [
+        "Characteristic tango rhythmic organization"
+      ],
+      "typical_characteristics": [
+        "Syncopation",
+        "Recurring bass and accompaniment"
+      ],
+      "distinguishing_evidence": [
+        "Recurring characteristic rhythmic patterns"
+      ],
+      "recognized_variations": [
+        "Different regional and concert styles"
+      ],
+      "interpretive_cautions": [
+        "Syncopation alone does not identify tango"
+      ],
+      "related_profiles": [
+        "march",
+        "bossa_nova"
+      ]
+    },
+    {
+      "id": "tarantella",
+      "category": "dance",
+      "name": "Tarantella",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Lively Italian dance often using rapid compound-meter motion.",
+      "defining_characteristics": [
+        "Rapid dance-like rhythmic organization"
+      ],
+      "typical_characteristics": [
+        "Compound duple meter",
+        "Persistent subdivision"
+      ],
+      "distinguishing_evidence": [
+        "Sustained rapid repeating rhythmic figures"
+      ],
+      "recognized_variations": [
+        "Simple-meter and stylized examples"
+      ],
+      "interpretive_cautions": [
+        "Tempo and compound meter are not uniquely diagnostic"
+      ],
+      "related_profiles": [
+        "gigue",
+        "polka"
+      ]
+    },
+    {
+      "id": "blues_12",
+      "category": "jazz_blues",
+      "name": "12-bar blues",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Recurring twelve-bar blues harmonic framework.",
+      "defining_characteristics": [
+        "Twelve-bar cycle",
+        "Characteristic tonic, subdominant and dominant-function organization"
+      ],
+      "typical_characteristics": [
+        "Turnaround",
+        "Repeated choruses"
+      ],
+      "distinguishing_evidence": [
+        "Harmonic function aligned with cycle positions"
+      ],
+      "recognized_variations": [
+        "Quick change",
+        "Jazz substitutions"
+      ],
+      "interpretive_cautions": [
+        "Twelve-bar length alone is insufficient"
+      ],
+      "related_profiles": [
+        "blues_8",
+        "harmonic_loop"
+      ]
+    },
+    {
+      "id": "blues_8",
+      "category": "jazz_blues",
+      "name": "8-bar blues",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Blues organized around a shorter eight-bar harmonic cycle.",
+      "defining_characteristics": [
+        "Eight-bar blues harmonic framework"
+      ],
+      "typical_characteristics": [
+        "Repeated choruses"
+      ],
+      "distinguishing_evidence": [
+        "Recurring blues-function progression"
+      ],
+      "recognized_variations": [
+        "Multiple distinct eight-bar schemes"
+      ],
+      "interpretive_cautions": [
+        "Eight bars alone do not establish blues"
+      ],
+      "related_profiles": [
+        "blues_12",
+        "harmonic_loop"
+      ]
+    },
+    {
+      "id": "aaba_32",
+      "category": "jazz_blues",
+      "name": "32-bar AABA",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Four typically eight-bar sections with contrasting bridge.",
+      "defining_characteristics": [
+        "AABA sectional relationship"
+      ],
+      "typical_characteristics": [
+        "Eight-bar phrases",
+        "32-bar total"
+      ],
+      "distinguishing_evidence": [
+        "Three related A sections and contrasting B"
+      ],
+      "recognized_variations": [
+        "Extended or shortened sections"
+      ],
+      "interpretive_cautions": [
+        "AABA does not uniquely establish jazz"
+      ],
+      "related_profiles": [
+        "rhythm_changes",
+        "ternary"
+      ]
+    },
+    {
+      "id": "rhythm_changes",
+      "category": "jazz_blues",
+      "name": "Rhythm changes",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Jazz harmonic framework derived from the progression of I Got Rhythm.",
+      "defining_characteristics": [
+        "Characteristic AABA harmonic framework"
+      ],
+      "typical_characteristics": [
+        "Tonic-centered A sections",
+        "Dominant-cycle bridge"
+      ],
+      "distinguishing_evidence": [
+        "Harmonic function and bridge progression"
+      ],
+      "recognized_variations": [
+        "Reharmonizations and substitutions"
+      ],
+      "interpretive_cautions": [
+        "AABA alone is insufficient"
+      ],
+      "related_profiles": [
+        "aaba_32",
+        "head_solos_head"
+      ]
+    },
+    {
+      "id": "head_solos_head",
+      "category": "jazz_blues",
+      "name": "Head–solos–head",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Presentation and return of a principal theme around intervening elaboration.",
+      "defining_characteristics": [
+        "Recurring head",
+        "Intervening contrasting elaboration"
+      ],
+      "typical_characteristics": [
+        "Repeated harmonic cycles"
+      ],
+      "distinguishing_evidence": [
+        "Melodic variation over recurring harmonic framework"
+      ],
+      "recognized_variations": [
+        "Trading sections",
+        "Introductions and codas"
+      ],
+      "interpretive_cautions": [
+        "Improvisation cannot be established from note data alone"
+      ],
+      "related_profiles": [
+        "theme_variations",
+        "aaba_32"
+      ]
+    },
+    {
+      "id": "swing",
+      "category": "jazz_blues",
+      "name": "Swing",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Rhythmic feel often involving unequal subdivision and flexible placement.",
+      "defining_characteristics": [
+        "Swing-like rhythmic organization"
+      ],
+      "typical_characteristics": [
+        "Unequal paired subdivisions",
+        "Accent patterns"
+      ],
+      "distinguishing_evidence": [
+        "Recurring long-short timing across relevant parts"
+      ],
+      "recognized_variations": [
+        "Variable ratios",
+        "Straight notated MIDI"
+      ],
+      "interpretive_cautions": [
+        "Unequal timing alone does not establish swing feel"
+      ],
+      "related_profiles": [
+        "rock_backbeat",
+        "funk"
+      ]
+    },
+    {
+      "id": "bossa_nova",
+      "category": "jazz_blues",
+      "name": "Bossa nova",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Brazilian style characterized by distinctive syncopated accompaniment.",
+      "defining_characteristics": [
+        "Characteristic bossa rhythmic organization"
+      ],
+      "typical_characteristics": [
+        "Recurring bass",
+        "Syncopated chord attacks"
+      ],
+      "distinguishing_evidence": [
+        "Coordinated bass and accompaniment patterns"
+      ],
+      "recognized_variations": [
+        "Jazz and instrumental variants"
+      ],
+      "interpretive_cautions": [
+        "Generic syncopation is insufficient"
+      ],
+      "related_profiles": [
+        "tango",
+        "swing"
+      ]
+    },
+    {
+      "id": "verse_chorus",
+      "category": "popular",
+      "name": "Verse–chorus",
+      "scope": [
+        "composition"
+      ],
+      "description": "Alternation of verse and recurrent chorus sections.",
+      "defining_characteristics": [
+        "Recurring chorus",
+        "Alternating verse sections"
+      ],
+      "typical_characteristics": [
+        "Contrasting density or register"
+      ],
+      "distinguishing_evidence": [
+        "Repeated chorus with changing verse material"
+      ],
+      "recognized_variations": [
+        "Prechorus",
+        "Instrumental chorus"
+      ],
+      "interpretive_cautions": [
+        "Lyrics and semantic roles may be unavailable"
+      ],
+      "related_profiles": [
+        "verse_chorus_bridge",
+        "strophic"
+      ]
+    },
+    {
+      "id": "verse_chorus_bridge",
+      "category": "popular",
+      "name": "Verse–chorus–bridge",
+      "scope": [
+        "composition"
+      ],
+      "description": "Verse–chorus organization with an additional contrasting bridge.",
+      "defining_characteristics": [
+        "Verse–chorus relationship",
+        "Distinct bridge"
+      ],
+      "typical_characteristics": [
+        "Return of chorus after bridge"
+      ],
+      "distinguishing_evidence": [
+        "Contrasting section outside main alternation"
+      ],
+      "recognized_variations": [
+        "Multiple bridges",
+        "Extended outro"
+      ],
+      "interpretive_cautions": [
+        "A distinct region is not automatically a bridge"
+      ],
+      "related_profiles": [
+        "verse_chorus",
+        "aaba_32"
+      ]
+    },
+    {
+      "id": "riff_based",
+      "category": "popular",
+      "name": "Riff-based form",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Organization around recurring prominent melodic or rhythmic figures.",
+      "defining_characteristics": [
+        "Recurring riff contributing to organization"
+      ],
+      "typical_characteristics": [
+        "Instrumental repetition",
+        "Variations"
+      ],
+      "distinguishing_evidence": [
+        "Riff persistence across sections"
+      ],
+      "recognized_variations": [
+        "Multiple alternating riffs"
+      ],
+      "interpretive_cautions": [
+        "A repeated short figure alone may be incidental"
+      ],
+      "related_profiles": [
+        "ostinato",
+        "harmonic_loop"
+      ]
+    },
+    {
+      "id": "harmonic_loop",
+      "category": "popular",
+      "name": "Harmonic-loop form",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Repeated harmonic cycle underlying changing musical surface.",
+      "defining_characteristics": [
+        "Recurring harmonic progression"
+      ],
+      "typical_characteristics": [
+        "Stable cycle length",
+        "Changing melody"
+      ],
+      "distinguishing_evidence": [
+        "Persistent harmonic correspondence"
+      ],
+      "recognized_variations": [
+        "Variable voicing or substitutions"
+      ],
+      "interpretive_cautions": [
+        "Repeated pitch collections alone need not imply equivalent harmonic function"
+      ],
+      "related_profiles": [
+        "blues_12",
+        "riff_based"
+      ]
+    },
+    {
+      "id": "rock_backbeat",
+      "category": "popular",
+      "name": "Rock backbeat",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Rhythmic organization emphasizing alternate beats, commonly two and four in quadruple meter.",
+      "defining_characteristics": [
+        "Recurring backbeat pattern"
+      ],
+      "typical_characteristics": [
+        "Snare attacks on beats two and four"
+      ],
+      "distinguishing_evidence": [
+        "Percussion-specific metrical placement"
+      ],
+      "recognized_variations": [
+        "Half-time or double-time feel"
+      ],
+      "interpretive_cautions": [
+        "Requires reliable percussion mapping",
+        "Backbeat is not unique to rock"
+      ],
+      "related_profiles": [
+        "funk",
+        "disco"
+      ]
+    },
+    {
+      "id": "funk",
+      "category": "popular",
+      "name": "Funk",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Groove-oriented style with interlocking rhythmic parts.",
+      "defining_characteristics": [
+        "Characteristic interlocking groove"
+      ],
+      "typical_characteristics": [
+        "Syncopated bass",
+        "Repeated short figures"
+      ],
+      "distinguishing_evidence": [
+        "Complementary rhythmic placement across parts"
+      ],
+      "recognized_variations": [
+        "Straight or swung subdivisions"
+      ],
+      "interpretive_cautions": [
+        "Rhythmic complexity alone is insufficient"
+      ],
+      "related_profiles": [
+        "rock_backbeat",
+        "ostinato"
+      ]
+    },
+    {
+      "id": "reggae",
+      "category": "popular",
+      "name": "Reggae",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Style often featuring offbeat accompaniment and distinctive bass and drum organization.",
+      "defining_characteristics": [
+        "Characteristic reggae groove"
+      ],
+      "typical_characteristics": [
+        "Offbeat chord attacks",
+        "Bass prominence"
+      ],
+      "distinguishing_evidence": [
+        "Coordinated recurring accompaniment and percussion patterns"
+      ],
+      "recognized_variations": [
+        "One-drop, rockers and steppers"
+      ],
+      "interpretive_cautions": [
+        "Offbeat attacks alone are insufficient"
+      ],
+      "related_profiles": [
+        "funk",
+        "rock_backbeat"
+      ]
+    },
+    {
+      "id": "disco",
+      "category": "popular",
+      "name": "Disco",
+      "scope": [
+        "composition",
+        "section"
+      ],
+      "description": "Dance-oriented popular style with persistent regular pulse.",
+      "defining_characteristics": [
+        "Characteristic disco groove"
+      ],
+      "typical_characteristics": [
+        "Four-on-the-floor kick",
+        "Repeated bass and accompaniment"
+      ],
+      "distinguishing_evidence": [
+        "Percussion-specific pulse with recurring groove"
+      ],
+      "recognized_variations": [
+        "Orchestral and electronic variants"
+      ],
+      "interpretive_cautions": [
+        "Quarter-note attacks alone do not establish disco"
+      ],
+      "related_profiles": [
+        "funk",
+        "rock_backbeat"
+      ]
+    },
+    {
+      "id": "chorale",
+      "category": "texture",
+      "name": "Chorale texture",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Predominantly coordinated chordal movement resembling chorale writing.",
+      "defining_characteristics": [
+        "Coordinated multi-part chordal movement"
+      ],
+      "typical_characteristics": [
+        "Similar attack timing across parts"
+      ],
+      "distinguishing_evidence": [
+        "Sustained coordinated voice movement"
+      ],
+      "recognized_variations": [
+        "Decorated or rhythmically varied chorale"
+      ],
+      "interpretive_cautions": [
+        "Simultaneous attacks alone cannot establish voice organization"
+      ],
+      "related_profiles": [
+        "melody_accompaniment",
+        "counterpoint"
+      ]
+    },
+    {
+      "id": "melody_accompaniment",
+      "category": "texture",
+      "name": "Melody and accompaniment",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Texture with a foreground melodic line and supporting parts.",
+      "defining_characteristics": [
+        "Differentiated foreground and support"
+      ],
+      "typical_characteristics": [
+        "Distinct melodic and accompaniment rhythms"
+      ],
+      "distinguishing_evidence": [
+        "Persistent role differentiation"
+      ],
+      "recognized_variations": [
+        "Changing foreground instrument"
+      ],
+      "interpretive_cautions": [
+        "Channel identity does not establish musical role"
+      ],
+      "related_profiles": [
+        "chorale",
+        "counterpoint"
+      ]
+    },
+    {
+      "id": "counterpoint",
+      "category": "texture",
+      "name": "Contrapuntal texture",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Concurrent differentiated melodic lines.",
+      "defining_characteristics": [
+        "Multiple differentiated melodic lines"
+      ],
+      "typical_characteristics": [
+        "Independent motion and imitation"
+      ],
+      "distinguishing_evidence": [
+        "Concurrent line-level evidence"
+      ],
+      "recognized_variations": [
+        "Free or imitative counterpoint"
+      ],
+      "interpretive_cautions": [
+        "Polyphony alone does not establish counterpoint"
+      ],
+      "related_profiles": [
+        "fugue",
+        "chorale"
+      ]
+    },
+    {
+      "id": "ostinato",
+      "category": "device",
+      "name": "Ostinato",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Persistent repetition of a musical figure.",
+      "defining_characteristics": [
+        "Recurring figure with sustained local persistence"
+      ],
+      "typical_characteristics": [
+        "Stable rhythm or pitch pattern"
+      ],
+      "distinguishing_evidence": [
+        "Repeated contiguous or regularly spaced occurrences"
+      ],
+      "recognized_variations": [
+        "Rhythmic or melodic ostinato"
+      ],
+      "interpretive_cautions": [
+        "Isolated recurrence is insufficient"
+      ],
+      "related_profiles": [
+        "riff_based",
+        "passacaglia"
+      ]
+    },
+    {
+      "id": "pedal_point",
+      "category": "device",
+      "name": "Pedal point",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Sustained or reiterated pitch against changing harmony.",
+      "defining_characteristics": [
+        "Persistent pitch",
+        "Changing surrounding harmony"
+      ],
+      "typical_characteristics": [
+        "Bass placement"
+      ],
+      "distinguishing_evidence": [
+        "Pitch persistence through harmonic changes"
+      ],
+      "recognized_variations": [
+        "Inverted or internal pedal"
+      ],
+      "interpretive_cautions": [
+        "A long note alone is insufficient"
+      ],
+      "related_profiles": [
+        "ostinato",
+        "passacaglia"
+      ]
+    },
+    {
+      "id": "sequence",
+      "category": "device",
+      "name": "Musical sequence",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Successive restatements of a figure at different pitch levels.",
+      "defining_characteristics": [
+        "Recurring figure at successive pitch levels"
+      ],
+      "typical_characteristics": [
+        "Consistent interval displacement"
+      ],
+      "distinguishing_evidence": [
+        "Adjacent or near-adjacent transposed statements"
+      ],
+      "recognized_variations": [
+        "Tonal or exact sequence"
+      ],
+      "interpretive_cautions": [
+        "Distant transposed recurrence alone is insufficient"
+      ],
+      "related_profiles": [
+        "ostinato",
+        "fugue"
+      ]
+    },
+    {
+      "id": "hemiola",
+      "category": "device",
+      "name": "Hemiola",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Alternative grouping of a span in a three-to-two relationship.",
+      "defining_characteristics": [
+        "Evidence of alternative two/three grouping"
+      ],
+      "typical_characteristics": [
+        "Accent or duration reinforcement"
+      ],
+      "distinguishing_evidence": [
+        "Grouping contrast within a shared span"
+      ],
+      "recognized_variations": [
+        "Successive or simultaneous grouping"
+      ],
+      "interpretive_cautions": [
+        "Ordinary compound meter is not hemiola"
+      ],
+      "related_profiles": [
+        "mazurka",
+        "gigue"
+      ]
+    },
+    {
+      "id": "call_response",
+      "category": "device",
+      "name": "Call and response",
+      "scope": [
+        "section",
+        "passage"
+      ],
+      "description": "Alternating related musical statements between parts or groups.",
+      "defining_characteristics": [
+        "Alternating statements",
+        "Musical relationship between statements"
+      ],
+      "typical_characteristics": [
+        "Contrasting instrumentation"
+      ],
+      "distinguishing_evidence": [
+        "Temporal alternation with related phrase content"
+      ],
+      "recognized_variations": [
+        "Imitative or contrasting response"
+      ],
+      "interpretive_cautions": [
+        "Alternation alone may be unrelated"
+      ],
+      "related_profiles": [
+        "counterpoint",
+        "melody_accompaniment"
+      ]
+    }
+  ]
+}
