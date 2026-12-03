@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 
-from midi_studio.models import ChannelSummary
+from midi_studio.score.models import ChannelSummary
 
 _BUNDLED_PROFILES_PATH = Path(__file__).resolve().parent.parent / "data" / "instruments.json"
 
