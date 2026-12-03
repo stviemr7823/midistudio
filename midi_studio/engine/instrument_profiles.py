@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QStandardPaths
 
 from midi_studio.models import ChannelSummary
 
@@ -44,10 +43,6 @@ def _alias_matches(normalized_name: str, normalized_alias: str) -> bool:
     return normalized_alias in normalized_name
 
 
-def user_profiles_path() -> Path:
-    raw = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
-    base = Path(raw) if raw else Path.home() / ".config" / "midi_studio"
-    return base / "instruments_user.json"
 
 
 class InstrumentRegistry:
@@ -108,8 +103,8 @@ def load_instrument_registry(
     if bundled_path.is_file():
         raw_data.update(json.loads(bundled_path.read_text(encoding="utf-8")))
 
-    override_file = user_path or user_profiles_path()
-    if override_file.is_file():
+    override_file = user_path
+    if override_file is not None and override_file.is_file():
         user_data = json.loads(override_file.read_text(encoding="utf-8"))
         for pid, spec in user_data.items():
             if pid in raw_data and isinstance(spec, dict):

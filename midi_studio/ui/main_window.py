@@ -40,6 +40,7 @@ from midi_studio.ui.render_tabs import RenderTabsController
 from midi_studio.ui.viewport_3d import SequenceViewport3D
 from midi_studio.ui.transport_bar import TransportBar
 from midi_studio.engine.instrument_profiles import load_instrument_registry
+from midi_studio.platform_env import user_profiles_path
 from midi_studio.engine.playability import run_playability
 from midi_studio.ui.problems_panel import ProblemsPanel
 from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
@@ -93,7 +94,7 @@ class MainWindow(QMainWindow):
         self.transport.set_gain(self.render_tabs.gain.value())
         self._reload_soundfont_stack(self.render_tabs.sf_list.items())
         self._check_environment()
-        self.instrument_registry = load_instrument_registry()
+        self.instrument_registry = load_instrument_registry(user_path=user_profiles_path())
         self._acoustic_diagnostics: list[Diagnostic] = []
 
     # ── Menus ─────────────────────────────────────────────────────────────────

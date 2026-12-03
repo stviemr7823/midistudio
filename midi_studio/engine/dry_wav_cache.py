@@ -10,13 +10,8 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from PySide6.QtCore import QStandardPaths
 
 
-def default_dry_wav_cache_dir() -> Path:
-    raw = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
-    base = Path(raw) if raw else Path.home() / ".cache" / "midi_studio"
-    return base / "dry_wav"
 
 
 def _file_fingerprint(path: Path) -> dict[str, object]:
@@ -38,8 +33,8 @@ def _file_fingerprint(path: Path) -> dict[str, object]:
 class DryWavCache:
     """Caches dry rendered WAV files keyed by MIDI, SoundFont stack, and synth settings."""
 
-    def __init__(self, cache_dir: Optional[Path] = None) -> None:
-        self.cache_dir = Path(cache_dir) if cache_dir is not None else default_dry_wav_cache_dir()
+    def __init__(self, cache_dir: Path) -> None:
+        self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
 
     def make_key(

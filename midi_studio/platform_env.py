@@ -154,3 +154,14 @@ def app_cache_dir() -> Path:
     path.mkdir(parents=True, exist_ok=True)
     return path
 
+
+def user_profiles_path() -> Path:
+    raw = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppConfigLocation)
+    base = Path(raw) if raw else Path.home() / ".config" / "midi_studio"
+    return base / "instruments_user.json"
+
+
+def default_dry_wav_cache_dir() -> Path:
+    raw = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.CacheLocation)
+    base = Path(raw) if raw else Path.home() / ".cache" / "midi_studio"
+    return base / "dry_wav"
