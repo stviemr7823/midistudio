@@ -14,6 +14,8 @@ from midi_studio.ui.analysis_context import (
 )
 
 
+from midi_studio.engine.theory_report import PRESENTATION_VERSION
+
 MODULE = "midi_studio.ui.analysis_context"
 
 
@@ -85,7 +87,7 @@ class AnalysisContextTests(unittest.TestCase):
         ):
             store.return_value.record.return_value = (
                 SimpleNamespace(
-                    payload={"text": report}
+                    payload={"text": report, "presentation_version": PRESENTATION_VERSION}
                 )
             )
 
@@ -96,6 +98,23 @@ class AnalysisContextTests(unittest.TestCase):
 
         self.assertEqual(text, report)
         self.assertTrue(reused)
+
+    def test_legacy_report_reuses_structured_evidence(self):
+        with (
+            patch(f"{MODULE}.EvidenceStore") as store,
+            patch(f"{MODULE}.publish_theory", return_value=("analysis-id", True)),
+            patch(f"{MODULE}.recover_report_evidence", return_value={"fixture": True}) as recover,
+            patch(f"{MODULE}.render_theory_report", return_value="Revised report") as render,
+        ):
+            store.return_value.record.return_value = SimpleNamespace(payload={"text": "Old report"})
+            records = store.return_value.iter_records.return_value
+            text, reused = load_analysis_context(Path("sample.mid"), self.database)
+            self.assertEqual(text, "Revised report")
+            self.assertTrue(reused)
+            recover.assert_called_once_with(records)
+            render.assert_called_once_with({"fixture": True})
+            store.return_value.iter_records.assert_called_once_with("analysis-id")
+            store.return_value.publish.assert_not_called()
 
     def test_missing_report(self):
 

@@ -16,6 +16,9 @@ from PySide6.QtWidgets import (
 
 from midi_studio.engine.evidence_store import EvidenceStore
 from midi_studio.engine.theory_pipeline import publish_theory
+from midi_studio.engine.theory_report import (
+    PRESENTATION_VERSION, recover_report_evidence, render_theory_report,
+)
 
 
 def default_database():
@@ -32,7 +35,7 @@ def default_database():
 
 
 def load_analysis_context(path, database):
-    """Return the existing production report without rewriting it."""
+    """Return current presentation while preserving immutable evidence."""
 
     store = EvidenceStore(database)
 
@@ -58,6 +61,11 @@ def load_analysis_context(path, database):
     if not isinstance(text, str) or not text.strip():
         raise RuntimeError(
             "Published theory report is empty"
+        )
+
+    if record.payload.get("presentation_version") != PRESENTATION_VERSION:
+        text = render_theory_report(
+            recover_report_evidence(store.iter_records(analysis_id))
         )
 
     return text, reused
@@ -198,7 +206,7 @@ class AnalysisContextDialog(QDialog):
     def copy_text(self):
         if self._report_text is not None:
 
-            # Preserve the original report exactly,
+            # Preserve the displayed report exactly,
             # including its final newline.
             QApplication.clipboard().setText(
                 self._report_text

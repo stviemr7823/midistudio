@@ -16,6 +16,8 @@ from midi_studio.engine.theory_pipeline import (
 
 from midi_studio.engine.theory_report import (
     render_theory_report,
+    recover_report_evidence,
+    PRESENTATION_VERSION,
 )
 
 
@@ -134,6 +136,16 @@ class TheoryReportTests(unittest.TestCase):
                     max_payload_bytes=1000000,
                 )
             )
+
+    def test_current_report_roundtrip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = EvidenceStore(Path(directory)/"evidence.sqlite3")
+            aid, hit = publish_theory(store, self.path)
+            record = store.record(aid, "theory-report", max_payload_bytes=1000000)
+            self.assertEqual(record.payload["presentation_version"], PRESENTATION_VERSION)
+            reconstructed = recover_report_evidence(store.iter_records(aid))
+            self.assertEqual(render_theory_report(reconstructed), record.payload["text"])
+            self.assertTrue(store.verify_snapshot(aid)["valid"])
 
     def test_reuse_before_analysis(self):
 

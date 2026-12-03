@@ -1,11 +1,11 @@
 """Compact theory evidence and deterministic reporting.
 
 Derived from the verified MS37.5a reporting experiment.
-No filesystem dependency and no musical inference.
+No filesystem dependency; musical presentation qualifications are provisional.
 """
 
 from bisect import bisect_right
-from collections import Counter
+from collections import Counter, defaultdict
 from fractions import Fraction
 
 PATTERN_LIMIT = 12
@@ -13,6 +13,7 @@ OCCURRENCE_LIMIT = 8
 
 REPRESENTATION = "recurrence-relative_melodic_combined-8"
 REPORT_VERSION = "compact-theory-v4"
+PRESENTATION_VERSION = "mq01.5"
 
 def tick(value):
 
@@ -640,6 +641,106 @@ def measure_label(first, last):
     return f"mm. {first}–{last}"
 
 
+
+def musical_tempo(rate, meters):
+    # The beat is not necessarily the quarter note. Use a nominal
+    # half-note pulse for alla breve; abstain for ambiguous meter.
+    if not meters or rate <= 0:
+        return ""
+    if all(d == 4 and n in (2, 3, 4) for n, d in meters):
+        beat, bpm = "quarter-note", float(rate)
+    elif meters == [(2, 2)]:
+        beat, bpm = "half-note", float(rate) / 2
+    else:
+        return ""
+    # Local editorial convention, not recovered score markings.
+    bands = [(40, "Grave"), (60, "Largo"), (76, "Adagio"),
+             (108, "Andante"), (120, "Moderato"),
+             (156, "Allegro"), (176, "Vivace")]
+    term = next((label for upper, label in bands if bpm < upper), "Presto")
+    return f"{term}-range ({beat} pulse {bpm:.1f} BPM; suggested terminology)"
+
+
+def melodic_term(melody, notes):
+    count = melody.get("interval_count", 0) or 0
+    participating = melody.get("participating_note_count", 0) or 0
+    if not notes or participating / notes < 0.25 or count < 8:
+        return "insufficient melodic evidence for characterization"
+    for field, label in (("stepwise_count", "predominantly conjunct"),
+                         ("leap_count", "predominantly disjunct"),
+                         ("repeated_count", "predominantly repeated notes")):
+        if melody.get(field, 0) / count >= 0.60:
+            return label
+    return "mixed melodic motion"
+
+
+def musical_chord(row):
+    label = row["label"]
+    pcs = set(row.get("structure") or [])
+    if not pcs:
+        return label
+    # Familiar named chords need no elementary theory gloss.
+    if "collection" not in label.lower():
+        return label
+    if len(pcs) >= 6 and any((a-b) % 12 in (1, 6, 11) for a in pcs for b in pcs):
+        return f"{label} (dissonant sonority)"
+    return label
+
+
+def musical_characteristics(evidence):
+    # Presentation of retained evidence only, not new analysis.
+    out = []
+    channels = [c for c in evidence["channels"].values()
+                if not c.get("is_percussion") and c.get("note_count", 0)]
+    overlaps = []
+    velocities = []
+    for c in channels:
+        a = c.get("activity", {})
+        active = a.get("active_ticks", 0)
+        if active and a.get("polyphonic_ticks", 0) / active >= 0.25:
+            overlaps.append(c)
+        v = c.get("avg_velocity")
+        if isinstance(v, (int, float)) and 1 <= v <= 127:
+            velocities.append(v)
+    if overlaps:
+        out.append("Texture: substantial overlapping pitched notes in "
+                   f"{len(overlaps)} of {len(channels)} pitched MIDI channels "
+                   "(at least 25% of each qualifying channel's active duration); "
+                   "independent voices are not established by overlap alone.")
+    if velocities:
+        out.append(f"Dynamics evidence: channel mean MIDI velocities "
+                   f"{min(velocities):.1f}–{max(velocities):.1f} (of 127); "
+                   "not acoustic loudness or score dynamic markings.")
+    patterns = evidence["recurrence"]["selected_patterns"]
+    for p in patterns:
+        rows = [x["native"] for x in p["examples"]]
+        if any(a["channel"] != b["channel"] and
+               tick(a["end_tick"]) <= tick(b["start_tick"])
+               for a in rows for b in rows):
+            out.append("Possible imitative writing: successive cross-channel "
+                       f"appearances of figure {p['pattern_id']}; "
+                       "thematic identity and contrapuntal function remain unconfirmed.")
+            break
+    candidates = evidence["global_tonality"]["candidates"]
+    windows = evidence.get("additional_theory", {}).get("harmonic_passages", [])
+    chords = [c for w in windows for c in w["representative_chords"]]
+    if candidates and chords:
+        lead = candidates[0]
+        last = max(chords, key=lambda c: tick(c["end_tick"]))
+        tonic = tonal_label(lead).rsplit(" ", 1)[0]
+        names = {"C":0,"C#":1,"Db":1,"D":2,"D#":3,"Eb":3,
+                 "E":4,"F":5,"F#":6,"Gb":6,"G":7,"G#":8,
+                 "Ab":8,"A":9,"A#":10,"Bb":10,"B":11}
+        root = names.get(tonic)
+        if (lead["mode"] == "minor" and root is not None and
+            last["measure"] == evidence["source"]["measure_count"] and
+            last.get("root_pc") == root and set(last.get("structure", [])) == {0,4,7}):
+            out.append(f"Possible Picardy third: {last['label']} at m. {last['measure']}, "
+                       "against the leading minor tonal candidate; "
+                       "based on representative closing harmony, not a verified final cadence.")
+    return out
+
+
 def render_theory_report(evidence):
 
     name = evidence["source"]["source_name"]
@@ -718,6 +819,14 @@ def render_theory_report(evidence):
         + "."
     )
 
+    if tempo:
+        terminology = musical_tempo(tempo["prevailing"], meters)
+        if terminology:
+            lines.append("Musical tempo: " + terminology + ".")
+
+    qualifications = musical_characteristics(evidence)
+    if qualifications:
+        lines.extend(["", "## Musical characteristics", "", *qualifications])
     lines.extend([
         "",
         "## Instrumentation and melodic characteristics",
@@ -750,18 +859,19 @@ def render_theory_report(evidence):
 
             count = melody.get("interval_count") or 0
 
+            term = melodic_term(melody, channel["note_count"])
+            text += "; " + term
             if count:
-
                 step = melody.get("stepwise_count",0)
                 repeat = melody.get("repeated_count",0)
                 leap = melody.get("leap_count",0)
-
-                text += (
-                    f"; measured motion: "
-                    f"{step/count:.0%} steps, "
-                    f"{repeat/count:.0%} repetitions, "
-                    f"{leap/count:.0%} leaps"
-                )
+                detail = (f"{step/count:.0%} stepwise, "
+                          f"{repeat/count:.0%} repetitions, "
+                          f"{leap/count:.0%} leaps")
+                if term.startswith("insufficient"):
+                    text += f" (limited sample: {detail})"
+                else:
+                    text += f" ({detail})"
 
         lines.append(text+".")
 
@@ -874,7 +984,7 @@ def render_theory_report(evidence):
             "",
             f"Tonal candidates in chronological order: {key_text}.",
             (
-                f"Activity: {attacks/len(portion):.1f} "
+                f"Musical activity (note density): {attacks/len(portion):.1f} "
                 "note attacks per measure; "
                 f"{len(active)} active MIDI channels. "
                 "Most active by note count: "
@@ -937,7 +1047,7 @@ def render_theory_report(evidence):
             if item["representative_chords"]:
 
                 descriptions = [
-                    f"m. {chord['measure']}: {chord['label']}"
+                    f"m. {chord['measure']}: {musical_chord(chord)}"
                     for chord in item["representative_chords"]
                 ]
 
@@ -966,7 +1076,7 @@ def render_theory_report(evidence):
                 f"{item['end']}: "
                 + ", ".join(
                     key.replace("_", " ")
-                    for key in item["features"]
+                    for key in sorted(item["features"])
                 )
                 + " differs from comparison passages."
             )
@@ -1171,7 +1281,7 @@ def render_theory_report(evidence):
     if tempo and tempo["departure_count"]:
         lines.extend([
             "",
-            "### Sustained tempo departures",
+            "### Sustained changes of tempo",
             "",
             (
                 "Representative departures of at least 15% "
@@ -1253,3 +1363,26 @@ def render_theory_report(evidence):
     report = "\n".join(lines)+"\n"
 
     return report
+
+
+def recover_report_evidence(records_iter):
+    groups = defaultdict(list)
+    records = {}
+    for record in records_iter:
+        rid, cat, p = record.record_id, record.category, record.payload
+        groups[cat].append(p)
+        records[rid] = p
+    e = dict(records['overview'])
+    e['channels'] = {r.split(':')[1]:p for r,p in records.items() if r.startswith('channel:')}
+    e['measure_evidence'] = groups['measure']
+    e['tonal_windows'] = groups['tonality']
+    e['recurrence'] = {**records['recurrence-summary'], 'selected_patterns':groups['recurring-figure']}
+    extra = dict(records['additional-summary'])
+    extra.update(harmonic_passages=groups['harmony'], rhythmic_passages=groups['rhythmic-contrast'], structural_boundaries=groups['structural-boundary'])
+    if 'structural-recurrence-summary' in records:
+        extra['structural_recurrence'] = {**records['structural-recurrence-summary'], 'relationships':[{k:v for k,v in p.items() if k != 'indexed_side'} for p in groups['structural-recurrence'] if p['indexed_side']=='source']}
+    findings = groups['playability']
+    ranked = sorted(findings, key=lambda p:({'error':0,'warning':1,'info':2}.get(p['severity'],9),p['bar_start'],p['channel']))
+    extra['playability'] = {'count':len(findings), 'examples':ranked[:12]}
+    e['additional_theory'] = extra
+    return e

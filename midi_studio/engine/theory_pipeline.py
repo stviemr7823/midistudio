@@ -66,6 +66,7 @@ from midi_studio.score.instrument_profiles import (
 
 from midi_studio.engine.theory_report import (
     REPRESENTATION,
+    PRESENTATION_VERSION,
     build_compact_theory,
     render_theory_report,
 )
@@ -852,7 +853,8 @@ def production_records(evidence):
 
     yield EvidenceRecord(
         "theory-report","report",
-        {"text":render_theory_report(evidence)},
+        {"text":render_theory_report(evidence),
+         "presentation_version": PRESENTATION_VERSION},
     )
 
 
