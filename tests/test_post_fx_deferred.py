@@ -49,7 +49,7 @@ class DeferredPostFxTests(unittest.TestCase):
         for name in ('_refresh_diagnostics', '_on_synth_config_changed'):
             self.assertEqual(names.count(name), 1)
         self.assertNotIn('post_fx', source)
-        self.assertEqual(source.count('self.tabs.addTab(self.analysis_panel, "Form & Brief")'), 1)
+        self.assertEqual(source.count('self.tabs.addTab(self.analysis_panel, "Musical Brief")'), 1)
 
 
 if __name__ == '__main__':

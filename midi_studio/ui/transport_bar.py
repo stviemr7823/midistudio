@@ -1,4 +1,4 @@
-"""Transport bar: Play/Pause, Stop, scrubber, timecode, bar:beat, and camera mode."""
+"""Playback transport, position indicators and master gain."""
 
 from __future__ import annotations
 
@@ -36,9 +36,20 @@ class TransportBar(QFrame):
         self._scrubbing: bool = False
 
         self.play_btn = QPushButton("Play")
-        self.play_btn.setFixedWidth(72)
         self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setFixedWidth(64)
+
+        button_width = max(
+            68,
+            self.play_btn.fontMetrics().horizontalAdvance(
+                "Pause"
+            ) + 28,
+            self.stop_btn.fontMetrics().horizontalAdvance(
+                "Stop"
+            ) + 28,
+        )
+
+        self.play_btn.setFixedWidth(button_width)
+        self.stop_btn.setFixedWidth(button_width)
 
         self.scrubber = QSlider(Qt.Orientation.Horizontal)
         self.scrubber.setRange(0, 1000)
@@ -47,7 +58,25 @@ class TransportBar(QFrame):
         self.time_lbl.setStyleSheet("font-family: monospace;")
         self.bar_lbl = QLabel("Bar 1:1")
         self.bar_lbl.setStyleSheet("font-family: monospace;")
-        self.bar_lbl.setFixedWidth(74)
+        self.time_lbl.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
+        )
+        self.time_lbl.ensurePolished()
+        self.time_lbl.setMinimumWidth(
+            self.time_lbl.fontMetrics().horizontalAdvance(
+                "000:00 / 000:00"
+            ) + 8
+        )
+
+        self.bar_lbl.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
+        )
+        self.bar_lbl.ensurePolished()
+        self.bar_lbl.setMinimumWidth(
+            self.bar_lbl.fontMetrics().horizontalAdvance(
+                "Bar 0000:00"
+            ) + 8
+        )
 
         self.cam_combo = QComboBox()
         self.cam_combo.addItems(["Top-Down Orbit", "Static Top-Down", "Free Camera"])
@@ -55,13 +84,13 @@ class TransportBar(QFrame):
 
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setContentsMargins(8, 5, 8, 5)
+        lay.setSpacing(8)
         lay.addWidget(self.play_btn)
         lay.addWidget(self.stop_btn)
         lay.addWidget(self.scrubber, 1)
         lay.addWidget(self.time_lbl)
         lay.addWidget(self.bar_lbl)
-        lay.addWidget(self.cam_combo)
 
         self.play_btn.clicked.connect(self.play_pause_clicked.emit)
         self.stop_btn.clicked.connect(self.stop_clicked.emit)
@@ -75,12 +104,23 @@ class TransportBar(QFrame):
 
         self.gain_lbl = QLabel("Gain 0.20")
         self.gain_lbl.setStyleSheet("font-family: monospace;")
+        self.gain_lbl.ensurePolished()
+        self.gain_lbl.setMinimumWidth(
+            self.gain_lbl.fontMetrics().horizontalAdvance(
+                "Gain 2.00"
+            ) + 4
+        )
         self.gain_slider = QSlider(Qt.Orientation.Horizontal)
         self.gain_slider.setRange(0, 200)  # 0.00 to 2.00 in 0.01 steps
         self.gain_slider.setValue(20)
         self.gain_slider.setFixedWidth(96)
         self.gain_slider.setToolTip("Master synthesis gain (0.00 – 2.00)")
 
+        separator = QFrame()
+        separator.setFrameShape(QFrame.Shape.VLine)
+        separator.setFrameShadow(QFrame.Shadow.Sunken)
+
+        lay.addWidget(separator)
         lay.addWidget(self.gain_lbl)
         lay.addWidget(self.gain_slider)
         self.gain_slider.valueChanged.connect(self._on_gain_slider_changed)

@@ -43,30 +43,37 @@ class _ChannelRow(QFrame):
         self.mute_btn.setStyleSheet("QPushButton:checked { background-color: #8c3b3b; color: white; }")
         self.solo_btn.setStyleSheet("QPushButton:checked { background-color: #b58900; color: black; font-weight: bold; }")
 
-        self.ch_lbl = QLabel(f"Ch {channel + 1:2d}")
-        self.ch_lbl.setFixedWidth(38)
-        self.ch_lbl.setStyleSheet("font-family: monospace;")
+        self.ch_lbl = QLabel(f"{channel + 1:02d}")
+        self.ch_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.ch_lbl.setMinimumWidth(
+            self.ch_lbl.fontMetrics().horizontalAdvance("00") + 10
+        )
+        self.ch_lbl.setToolTip(f"MIDI channel {channel + 1}")
 
         self.name_lbl = QLabel("—")
-        self.name_lbl.setMinimumWidth(90)
-
-        self.meta_lbl = QLabel("")
-        self.meta_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        self.meta_lbl.setStyleSheet("color: #888888; font-size: 11px;")
+        self.name_lbl.setMinimumWidth(80)
+        self.name_lbl.setWordWrap(False)
+        self.name_lbl.setTextFormat(Qt.TextFormat.PlainText)
 
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(4, 2, 4, 2)
+        lay.setContentsMargins(4, 1, 4, 1)
         lay.setSpacing(4)
+
+        lay.addWidget(self.ch_lbl)
+        lay.addWidget(self.name_lbl, 1)
         lay.addWidget(self.vis_btn)
         lay.addWidget(self.mute_btn)
         lay.addWidget(self.solo_btn)
-        lay.addWidget(self.ch_lbl)
-        lay.addWidget(self.name_lbl, 1)
-        lay.addWidget(self.meta_lbl)
 
-        self.vis_btn.toggled.connect(self.toggled.emit)
-        self.mute_btn.toggled.connect(self.toggled.emit)
-        self.solo_btn.toggled.connect(self.toggled.emit)
+        self.vis_btn.toggled.connect(
+            lambda _checked: self.toggled.emit()
+        )
+        self.mute_btn.toggled.connect(
+            lambda _checked: self.toggled.emit()
+        )
+        self.solo_btn.toggled.connect(
+            lambda _checked: self.toggled.emit()
+        )
 
         self.set_summary(None)
 
@@ -75,27 +82,29 @@ class _ChannelRow(QFrame):
             self.name_lbl.setText("—")
             self.name_lbl.setStyleSheet("color: #666666;")
             self.name_lbl.setToolTip("No notes on this channel")
-            self.meta_lbl.setText("")
             self.setEnabled(False)
             return
 
         self.setEnabled(True)
         lo = midi_note_name(summary.pitch_min)
         hi = midi_note_name(summary.pitch_max)
-        self.meta_lbl.setText(f"{lo}–{hi} · {summary.note_count}n")
+        details = f"{lo}–{hi} | {summary.note_count:,} notes"
 
         if summary.patch_missing:
             self.name_lbl.setText(f"! {summary.gm_name}")
             self.name_lbl.setStyleSheet("color: #e67e22; font-weight: bold;")
             self.name_lbl.setToolTip(
                 f"Patch missing in loaded SoundFonts: Bank {summary.bank}, Program {summary.program} "
-                f"(GM: {summary.gm_name})"
+                f"(GM: {summary.gm_name})\n{details}"
             )
         else:
             self.name_lbl.setText(summary.display_name)
             self.name_lbl.setStyleSheet("")
             self.name_lbl.setToolTip(
-                f"Bank {summary.bank}, Program {summary.program} | GM: {summary.gm_name} ({summary.family})"
+                f"{summary.display_name}\n"
+                f"Bank {summary.bank}, Program {summary.program}\n"
+                f"GM: {summary.gm_name} ({summary.family})\n"
+                f"{details}"
             )
 
 
@@ -121,6 +130,7 @@ class ChannelPanel(QScrollArea):
             row.toggled.connect(self._emit_state)
             self._rows.append(row)
             lay.addWidget(row)
+            row.hide()
 
         lay.addStretch()
         self.setWidget(container)
@@ -129,6 +139,7 @@ class ChannelPanel(QScrollArea):
         for ch, row in enumerate(self._rows):
             summary = doc.channels.get(ch) if doc is not None else None
             row.set_summary(summary)
+            row.setVisible(summary is not None)
         self._emit_state()
 
     def reset_toggles(self) -> None:

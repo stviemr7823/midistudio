@@ -98,6 +98,7 @@ class MainWindow(QMainWindow):
         self._check_environment()
         self.instrument_registry = load_instrument_registry(user_path=user_profiles_path())
         self._acoustic_diagnostics: list[Diagnostic] = []
+        QTimer.singleShot(0, self._restore_last_midi)
 
     # ── Menus ─────────────────────────────────────────────────────────────────
 
@@ -166,28 +167,41 @@ class MainWindow(QMainWindow):
     def _build_layout(self) -> None:
         # Zone 1 (Top): 3D Viewport (left) + Score Overview / 16-Channel Mixer (right)
         top_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._instrument_splitter = top_splitter
 
         self.viewport = SequenceViewport3D()
         self.viewport_tabs = TabbedViewport3D(self.viewport)
         top_splitter.addWidget(self.viewport_tabs)
 
         right_panel = QWidget()
+        right_panel.setMinimumWidth(260)
         right_lay = QVBoxLayout(right_panel)
         right_lay.setContentsMargins(6, 0, 0, 0)
         right_lay.setSpacing(6)
 
-        self.score_overview = ScoreOverviewWidget()
         self.channel_panel = ChannelPanel()
 
-        right_lay.addWidget(self.score_overview)
+        right_lay.addWidget(QLabel("Instruments"))
         right_lay.addWidget(self.channel_panel, 1)
 
         top_splitter.addWidget(right_panel)
-        top_splitter.setStretchFactor(0, 3)
-        top_splitter.setStretchFactor(1, 1)
+        top_splitter.setStretchFactor(0, 1)
+        top_splitter.setStretchFactor(1, 0)
+        top_splitter.setChildrenCollapsible(False)
+        top_splitter.setSizes([900, 300])
+
+        saved_splitter = self.settings.value(
+            "layout/instrument_splitter"
+        )
+        if saved_splitter is not None:
+            if not top_splitter.restoreState(saved_splitter):
+                top_splitter.setSizes([900, 300])
 
         # Zone 2 (Middle): Transport Bar
         self.transport = TransportBar()
+        self.viewport_tabs.install_camera_control(
+            self.transport.cam_combo
+        )
 
         upper_container = QWidget()
         upper_lay = QVBoxLayout(upper_container)
@@ -195,7 +209,7 @@ class MainWindow(QMainWindow):
         upper_lay.addWidget(top_splitter, 1)
         upper_lay.addWidget(self.transport)
 
-        # Zone 3 (Bottom): Tabs + Offline Batch Render Strip
+        # Zone 3 (Bottom): Workspace tabs
         bottom_panel = QWidget()
         bottom_lay = QVBoxLayout(bottom_panel)
         bottom_lay.setContentsMargins(0, 0, 0, 0)
@@ -208,8 +222,8 @@ class MainWindow(QMainWindow):
         self.log.setMaximumBlockCount(5000)
 
         self.problems_panel = ProblemsPanel()
-        self.tabs.addTab(self.analysis_panel, "Form & Brief")
-        self.tabs.addTab(self.problems_panel, "Problems (0)")
+        self.tabs.addTab(self.analysis_panel, "Musical Brief")
+        self.tabs.addTab(self.problems_panel, "Findings (0)")
         self.tabs.addTab(self.render_tabs.files_tab, "Render Queue")
         self.tabs.addTab(self.render_tabs.audio_tab, "Audio")
         self.tabs.addTab(self.render_tabs.effects_tab, "Effects")
@@ -229,13 +243,27 @@ class MainWindow(QMainWindow):
         render_strip.addWidget(self.progress, 1)
 
         bottom_lay.addWidget(self.tabs, 1)
-        bottom_lay.addLayout(render_strip)
+        self.render_tabs.files_tab.layout().addLayout(render_strip)
 
         main_splitter = QSplitter(Qt.Orientation.Vertical)
+        self._workspace_splitter = main_splitter
         main_splitter.addWidget(upper_container)
         main_splitter.addWidget(bottom_panel)
         main_splitter.setStretchFactor(0, 3)
         main_splitter.setStretchFactor(1, 2)
+        main_splitter.setChildrenCollapsible(False)
+        main_splitter.setSizes([480, 320])
+
+        saved_workspace = self.settings.value(
+            "layout/workspace_splitter"
+        )
+
+        if saved_workspace is not None:
+            from PySide6.QtCore import QByteArray
+
+            if isinstance(saved_workspace, QByteArray):
+                if not main_splitter.restoreState(saved_workspace):
+                    main_splitter.setSizes([480, 320])
 
         central = QWidget()
         root_lay = QVBoxLayout(central)
@@ -300,9 +328,49 @@ class MainWindow(QMainWindow):
 
     # ── Active MIDI loading (background worker) ───────────────────────────────
 
+    def _midi_dialog_directory(self) -> str:
+        directory = self.settings.value(
+            "session/last_midi_directory", "", type=str
+        )
+        if directory and Path(directory).is_dir():
+            return directory
+        return str(Path.home())
+
+    def _restore_last_midi(self) -> None:
+        if self.active_doc is not None or self._load_thread is not None:
+            return
+
+        remembered = self.settings.value(
+            "session/last_midi_file", "", type=str
+        )
+        if remembered:
+            path = Path(remembered)
+            if path.is_file():
+                self.load_midi_file(path)
+                return
+
+            self.log.appendPlainText(
+                f"Previous MIDI file unavailable: {path}"
+            )
+
+        sample = Path(__file__).resolve().parents[2] / "sample.mid"
+        if sample.is_file():
+            self.load_midi_file(sample)
+
+    def _remember_midi(self, path: Path) -> None:
+        path = path.absolute()
+        self.settings.setValue(
+            "session/last_midi_file", str(path)
+        )
+        self.settings.setValue(
+            "session/last_midi_directory", str(path.parent)
+        )
+        self.settings.sync()
+
     def open_midi_dialog(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
-            self, "Open MIDI file", "", "MIDI (*.mid *.midi *.kar);;All files (*)"
+            self, "Open MIDI file", self._midi_dialog_directory(),
+            "MIDI (*.mid *.midi *.kar);;All files (*)"
         )
         if path:
             self.load_midi_file(Path(path))
@@ -312,9 +380,8 @@ class MainWindow(QMainWindow):
             return
 
         self._stop_playback()
-        self.active_midi_path = path
+        path = path.absolute()
         self.analyze_composition_act.setEnabled(False)
-        self.score_overview.title_lbl.setText(f"Loading {path.name}...")
         self.log.appendPlainText(f"Analyzing MIDI: {path}")
 
         thread = QThread(self)
@@ -335,9 +402,9 @@ class MainWindow(QMainWindow):
 
     def _on_midi_loaded(self, doc: MidiDocument) -> None:
         self.active_doc = doc
+        self.active_midi_path = Path(doc.filepath).absolute()
         self.batch_runner.set_active_document(self.active_doc)
         self.setWindowTitle(f"MIDI Studio — {doc.filepath.name}")
-        self.score_overview.set_document(doc)
         self.channel_panel.reset_toggles()
         self.channel_panel.set_document(doc)
         self.analysis_panel.set_document(doc)
@@ -351,9 +418,9 @@ class MainWindow(QMainWindow):
         self._prepare_live_playback(doc)
         self.viewport_tabs.set_document(doc)
         self._refresh_diagnostics()
+        self._remember_midi(self.active_midi_path)
 
     def _on_midi_load_failed(self, error_msg: str) -> None:
-        self.score_overview.set_document(self.active_doc)
         self.log.appendPlainText(f"Failed to load MIDI: {error_msg}")
         QMessageBox.warning(self, "MIDI Studio", f"Could not load MIDI file:\n{error_msg}")
 
@@ -380,7 +447,7 @@ class MainWindow(QMainWindow):
             self.viewport_tabs.set_diagnostics([])
             idx = self.tabs.indexOf(self.problems_panel)
             if idx >= 0:
-                self.tabs.setTabText(idx, "Problems (0)")
+                self.tabs.setTabText(idx, "Findings (0)")
             return
 
         symbolic = run_playability(self.active_doc, self.instrument_registry)
@@ -389,7 +456,7 @@ class MainWindow(QMainWindow):
         self.viewport_tabs.set_diagnostics(diagnostics)
         idx = self.tabs.indexOf(self.problems_panel)
         if idx >= 0:
-            self.tabs.setTabText(idx, f"Problems ({len(diagnostics)})")
+            self.tabs.setTabText(idx, f"Findings ({len(diagnostics)})")
 
     # ── Live Playback ─────────────────────────────────────────────────────────
 
@@ -596,7 +663,7 @@ class MainWindow(QMainWindow):
         if not validated:
             return
         midis, synth, opts = validated
-        self.tabs.setCurrentWidget(self.log)
+        self.tabs.setCurrentWidget(self.render_tabs.files_tab)
         self.batch_runner.set_active_document(self.active_doc)
         self.batch_runner.start_batch(midis, synth, opts)
 
@@ -617,6 +684,13 @@ class MainWindow(QMainWindow):
         self.render_btn.setEnabled(not running)
         self.cancel_btn.setEnabled(running)
 
+        index = self.tabs.indexOf(self.render_tabs.files_tab)
+        if index >= 0:
+            self.tabs.setTabText(
+                index,
+                "Render Queue (Running)" if running else "Render Queue",
+            )
+
     def _show_about(self) -> None:
         QMessageBox.about(
             self,
@@ -629,6 +703,15 @@ class MainWindow(QMainWindow):
         self._sync_timer.stop()
         self.live_player.shutdown()
         self.render_tabs.save_settings()
+        self.settings.setValue(
+            "layout/instrument_splitter",
+            self._instrument_splitter.saveState(),
+        )
+        self.settings.setValue(
+            "layout/workspace_splitter",
+            self._workspace_splitter.saveState(),
+        )
+        self.settings.sync()
         if self.batch_runner.is_running:
             self.batch_runner.cancel()
         if self._load_thread is not None and self._load_thread.isRunning():

@@ -43,6 +43,7 @@ from OpenGL.GL import (
     glDeleteTextures,
     glDeleteVertexArrays,
     glDepthMask,
+    glDisable,
     glDrawArrays,
     glDrawArraysInstanced,
     glEnable,
@@ -257,8 +258,8 @@ class SequenceViewport3D(QOpenGLWidget):
 
         # Camera state (spherical orbit around playhead center)
         self._camera_mode: str = "Top-Down Orbit"
-        self._yaw_deg: float = -22.0
-        self._pitch_deg: float = 58.0
+        self._yaw_deg: float = -12.0
+        self._pitch_deg: float = 66.0
         self._distance: float = 21.0
         self._last_mouse: Optional[QPointF] = None
 
@@ -327,9 +328,9 @@ class SequenceViewport3D(QOpenGLWidget):
         self._camera_mode = mode
         if mode == "Static Top-Down":
             self._yaw_deg = 0.0
-            self._pitch_deg = 62.0
+            self._pitch_deg = 72.0
         elif mode == "Top-Down Orbit":
-            self._pitch_deg = 58.0
+            self._pitch_deg = 66.0
         self.update()
 
     # ── Mouse interaction (orbit + zoom) ──────────────────────────────────────
@@ -449,15 +450,28 @@ class SequenceViewport3D(QOpenGLWidget):
         vp = self._compute_vp_matrix(aspect)
 
         self._draw_grid_and_playhead(vp)
-        self._draw_bar_labels(vp)
         self._draw_note_bars(vp)
+
+        # Measure labels are navigational annotations.
+        # Keep them visible over the musical geometry.
+        glDisable(GL_DEPTH_TEST)
+        try:
+            self._draw_bar_labels(vp)
+        finally:
+            glEnable(GL_DEPTH_TEST)
 
     # ── Rendering helpers ─────────────────────────────────────────────────────
 
     def _compute_vp_matrix(self, aspect: float) -> np.ndarray:
         yaw = math.radians(self._yaw_deg)
         pitch = math.radians(self._pitch_deg)
-        target = np.array([3.0, 0.5, 0.0], dtype=np.float32)
+        center_x = (
+            self.WINDOW_AHEAD_SEC - self.WINDOW_BACK_SEC
+        ) * self.TIME_SCALE * 0.5
+
+        target = np.array(
+            [center_x, 0.8, 0.0], dtype=np.float32
+        )
 
         horiz = self._distance * math.cos(pitch)
         eye = np.array([
@@ -467,7 +481,14 @@ class SequenceViewport3D(QOpenGLWidget):
         ], dtype=np.float32)
         up = np.array([0.0, 1.0, 0.0], dtype=np.float32)
 
-        proj = _perspective(45.0, aspect, 0.1, 150.0)
+        # Maintain a useful horizontal field of view
+        # when the visualization pane becomes narrow.
+        aspect = max(aspect, 1e-4)
+        half_angle = math.tan(math.radians(45.0) * 0.5)
+        half_angle *= max(1.0, 1.5 / aspect)
+        fov = math.degrees(2.0 * math.atan(half_angle))
+
+        proj = _perspective(fov, aspect, 0.1, 150.0)
         view = _look_at(eye, target, up)
         return (proj @ view).astype(np.float32)
 
@@ -587,7 +608,7 @@ class SequenceViewport3D(QOpenGLWidget):
         x_min = -self.WINDOW_BACK_SEC * self.TIME_SCALE
         x_max = self.WINDOW_AHEAD_SEC * self.TIME_SCALE
         z_half = 7.5 * self.LANE_SPACING
-        z_center = z_half - 0.55  # inset slightly from the front edge of the lane grid
+        z_center = z_half + 0.55  # outside the front edge of the lane grid
         y = 0.008
 
         glUseProgram(self._label_prog)

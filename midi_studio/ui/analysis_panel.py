@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Optional
+from html import escape
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
@@ -11,7 +12,8 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHeaderView,
     QLabel,
-    QPlainTextEdit,
+    QCheckBox,
+    QTextEdit,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -21,10 +23,11 @@ from PySide6.QtWidgets import (
 
 from midi_studio.engine.gm_spec import midi_note_name
 from midi_studio.models import MidiDocument
+from midi_studio.ui.brief_presentation import concise_sections
 
 
 def _format_duration(seconds: float) -> str:
-    total = int(round(seconds))
+    total = max(0, int(seconds))
     mins, secs = divmod(total, 60)
     return f"{mins:02d}:{secs:02d}"
 
@@ -47,7 +50,9 @@ class ScoreOverviewWidget(QFrame):
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(2)
+        grid.setVerticalSpacing(4)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
 
         self.key_val = QLabel("—")
         self.meter_val = QLabel("—")
@@ -66,7 +71,10 @@ class ScoreOverviewWidget(QFrame):
         ]
         for label_text, val_lbl, r, c in pairs:
             lbl = QLabel(label_text)
-            lbl.setStyleSheet("color: #888888;")
+            lbl.setStyleSheet("color: palette(midlight);")
+            lbl.setAlignment(Qt.AlignmentFlag.AlignTop)
+            val_lbl.setAlignment(Qt.AlignmentFlag.AlignTop)
+            val_lbl.setWordWrap(True)
             grid.addWidget(lbl, r, c)
             grid.addWidget(val_lbl, r, c + 1)
 
@@ -89,7 +97,7 @@ class ScoreOverviewWidget(QFrame):
 
         if doc.time_signatures:
             sigs = list(dict.fromkeys(t.signature for t in doc.time_signatures))
-            self.meter_val.setText(", ".join(sigs[:2]))
+            self.meter_val.setText(", ".join(sigs))
         else:
             self.meter_val.setText("4/4")
 
@@ -124,24 +132,40 @@ class AnalysisPanel(QWidget):
         self.form_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.form_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
 
-        self.brief_view = QPlainTextEdit()
+        self._brief_document = None
+
+        self.technical_chk = QCheckBox("Technical Details")
+        self.technical_chk.setToolTip(
+            "Show the complete original analytical brief"
+        )
+        self.technical_chk.toggled.connect(self._refresh_brief)
+
+        self.brief_view = QTextEdit()
         self.brief_view.setReadOnly(True)
-        mono = QFont("Monospace")
-        mono.setStyleHint(QFont.StyleHint.TypeWriter)
-        self.brief_view.setFont(mono)
-        self.brief_view.setPlaceholderText("Open or drop a MIDI file to view its symbolic analysis.")
+        self.brief_view.setPlaceholderText(
+            "Open a MIDI file to view its musical brief."
+        )
+        self.brief_view.document().setDocumentMargin(10)
+
+        brief_container = QWidget()
+        brief_layout = QVBoxLayout(brief_container)
+        brief_layout.setContentsMargins(0, 0, 0, 0)
+        brief_layout.setSpacing(4)
+        brief_layout.addWidget(self.technical_chk)
+        brief_layout.addWidget(self.brief_view, 1)
 
         splitter.addWidget(self.form_table)
-        splitter.addWidget(self.brief_view)
+        splitter.addWidget(brief_container)
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 3)
 
         lay.addWidget(splitter)
 
     def set_document(self, doc: Optional[MidiDocument]) -> None:
+        self._brief_document = doc
         self.form_table.setRowCount(0)
         if doc is None:
-            self.brief_view.clear()
+            self._refresh_brief()
             return
 
         self.form_table.setRowCount(len(doc.sections))
@@ -158,4 +182,36 @@ class AnalysisPanel(QWidget):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.form_table.setItem(row, col, item)
 
-        self.brief_view.setPlainText(doc.brief_text)
+        self._refresh_brief()
+
+    def _refresh_brief(self, _checked=False):
+        doc = self._brief_document
+        self.technical_chk.setEnabled(doc is not None)
+
+        if doc is None:
+            self.brief_view.clear()
+            return
+
+        if self.technical_chk.isChecked():
+            mono = QFont("Monospace")
+            mono.setStyleHint(QFont.StyleHint.TypeWriter)
+            self.brief_view.setFont(mono)
+            self.brief_view.document().setDefaultFont(mono)
+            self.brief_view.setPlainText(doc.brief_text)
+            return
+
+        font = self.font()
+        self.brief_view.setFont(font)
+        self.brief_view.document().setDefaultFont(font)
+
+        parts = [
+            f"<h2>{escape(doc.filepath.name)}</h2>"
+        ]
+
+        for heading, content in concise_sections(doc):
+            body = escape(content).replace("\\n", "<br>")
+            parts.append(
+                f"<h3>{escape(heading)}</h3><p>{body}</p>"
+            )
+
+        self.brief_view.setHtml("".join(parts))

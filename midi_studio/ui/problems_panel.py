@@ -1,4 +1,4 @@
-"""IDE-style filterable Problems panel for Tier 1 (symbolic) and Tier 2 (acoustic) diagnostics."""
+"""Hierarchical presentation of symbolic and acoustic findings."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QTableWidget,
-    QTableWidgetItem,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -27,8 +27,29 @@ _SEVERITY_COLORS: dict[str, QColor] = {
 }
 
 
+_RULE_LABELS = {
+    "hard_range": "Instrument range",
+    "extreme_tessitura": "Extreme tessitura",
+    "monophonic_overlap": "Overlapping notes",
+    "breath_limit": "Breath limitations",
+    "string_chord": "String chords",
+    "bowed_double_stop": "Double stops",
+    "low_interval_mud": "Low-register intervals",
+    "silent_render": "Silent audio render",
+    "sample_clipping": "Audio clipping",
+    "near_clip_peak": "Near-clipping peaks",
+    "low_end_buildup": "Low-frequency buildup",
+}
+
+_SEVERITY_LABELS = {
+    "error": "Errors",
+    "warning": "Warnings",
+    "info": "Information",
+}
+
+
 class ProblemsPanel(QWidget):
-    """Filterable diagnostics table with click-to-seek support."""
+    """Filterable findings tree with click-to-seek support."""
 
     diagnostic_selected = Signal(object)  # emits Diagnostic
 
@@ -66,31 +87,45 @@ class ProblemsPanel(QWidget):
         filter_bar.addStretch()
         filter_bar.addWidget(self.summary_lbl)
 
-        # Table
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Severity", "Channel", "Bars", "Time", "Finding"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        # Severity -> category -> individual finding.
+        self.tree = QTreeWidget()
+        self.tree.setColumnCount(4)
+        self.tree.setHeaderLabels(
+            ["Finding", "Channel", "Bars", "Time"]
+        )
+        self.tree.setEditTriggers(
+            QTreeWidget.EditTrigger.NoEditTriggers
+        )
+        self.tree.setSelectionBehavior(
+            QTreeWidget.SelectionBehavior.SelectRows
+        )
+        self.tree.setSelectionMode(
+            QTreeWidget.SelectionMode.SingleSelection
+        )
+        self.tree.setUniformRowHeights(True)
+        self.tree.setRootIsDecorated(True)
+        self.tree.setAlternatingRowColors(True)
 
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        header = self.tree.header()
+        header.setSectionResizeMode(
+            0, QHeaderView.ResizeMode.Stretch
+        )
+        for column in (1, 2, 3):
+            header.setSectionResizeMode(
+                column, QHeaderView.ResizeMode.ResizeToContents
+            )
+        header.setStretchLastSection(False)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
         lay.addLayout(filter_bar)
-        lay.addWidget(self.table, 1)
+        lay.addWidget(self.tree, 1)
 
         self.err_chk.toggled.connect(self._apply_filters)
         self.warn_chk.toggled.connect(self._apply_filters)
         self.info_chk.toggled.connect(self._apply_filters)
         self.channel_combo.currentIndexChanged.connect(self._apply_filters)
-        self.table.cellClicked.connect(self._on_row_clicked)
+        self.tree.itemClicked.connect(self._on_item_clicked)
 
     def set_diagnostics(self, items: list[Diagnostic]) -> None:
         self._all_items = list(items)
@@ -119,37 +154,105 @@ class ProblemsPanel(QWidget):
             if d.severity in allowed_sev and (ch_filter is None or d.channel == ch_filter)
         ]
 
-        self.table.setRowCount(len(self._visible_items))
-        for row, d in enumerate(self._visible_items):
-            sev_item = QTableWidgetItem(d.severity.upper())
-            sev_color = _SEVERITY_COLORS.get(d.severity)
-            if sev_color is not None:
-                sev_item.setForeground(sev_color)
+        self.tree.setUpdatesEnabled(False)
+        try:
+            self.tree.clear()
 
-            ch_text = "Global" if d.channel < 0 else f"Ch {d.channel + 1}"
-            bars_text = f"{d.bar_start}" if d.bar_start == d.bar_end else f"{d.bar_start}–{d.bar_end}"
-            mins, secs = divmod(int(d.time_sec), 60)
-            time_text = f"{mins:02d}:{secs:02d}"
+            for severity, label in _SEVERITY_LABELS.items():
+                findings = [
+                    d for d in self._visible_items
+                    if d.severity == severity
+                ]
+                if not findings:
+                    continue
 
-            ch_item = QTableWidgetItem(ch_text)
-            bars_item = QTableWidgetItem(bars_text)
-            time_item = QTableWidgetItem(time_text)
-            msg_item = QTableWidgetItem(f"[{d.rule_id}] {d.summary}")
-            msg_item.setToolTip(d.summary)
+                root = QTreeWidgetItem(
+                    [f"{label} ({len(findings)})"]
+                )
+                root.setForeground(
+                    0, _SEVERITY_COLORS[severity]
+                )
 
-            bars_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            time_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                font = root.font(0)
+                font.setBold(True)
+                root.setFont(0, font)
 
-            self.table.setItem(row, 0, sev_item)
-            self.table.setItem(row, 1, ch_item)
-            self.table.setItem(row, 2, bars_item)
-            self.table.setItem(row, 3, time_item)
-            self.table.setItem(row, 4, msg_item)
+                self.tree.addTopLevelItem(root)
+
+                categories = {}
+                for d in findings:
+                    categories.setdefault(d.rule_id, []).append(d)
+
+                def category_label(rule):
+                    return _RULE_LABELS.get(
+                        rule, rule.replace("_", " ").capitalize()
+                    )
+
+                for rule in sorted(
+                    categories, key=lambda r: (category_label(r), r)
+                ):
+                    items = categories[rule]
+                    branch = QTreeWidgetItem([
+                        f"{category_label(rule)} ({len(items)})"
+                    ])
+                    branch.setToolTip(0, rule)
+                    root.addChild(branch)
+
+                    for d in sorted(
+                        items,
+                        key=lambda item: (
+                            item.time_sec,
+                            item.bar_start,
+                            item.channel,
+                            item.bar_end,
+                            item.summary,
+                        ),
+                    ):
+                        channel = (
+                            "Global" if d.channel < 0
+                            else f"Ch {d.channel + 1}"
+                        )
+                        bars = (
+                            str(d.bar_start)
+                            if d.bar_start == d.bar_end
+                            else f"{d.bar_start}–{d.bar_end}"
+                        )
+
+                        mins, secs = divmod(int(d.time_sec), 60)
+
+                        leaf = QTreeWidgetItem([
+                            d.summary,
+                            channel,
+                            bars,
+                            f"{mins:02d}:{secs:02d}",
+                        ])
+
+                        # Preserve the original diagnostic object,
+                        # including its tier and exact seek position.
+                        leaf.setData(
+                            0, Qt.ItemDataRole.UserRole, d
+                        )
+                        leaf.setToolTip(
+                            0, f"[{d.rule_id}] ({d.tier})\\n{d.summary}"
+                        )
+                        branch.addChild(leaf)
+
+                    branch.setExpanded(False)
+
+                root.setExpanded(severity == "error")
+
+        finally:
+            self.tree.setUpdatesEnabled(True)
 
         self.summary_lbl.setText(
-            f"Showing {len(self._visible_items)} of {len(self._all_items)} diagnostic(s)"
+            f"Showing {len(self._visible_items)} "
+            f"of {len(self._all_items)} findings"
         )
 
-    def _on_row_clicked(self, row: int, _col: int) -> None:
-        if 0 <= row < len(self._visible_items):
-            self.diagnostic_selected.emit(self._visible_items[row])
+    def _on_item_clicked(
+        self, item: QTreeWidgetItem, _column: int
+    ) -> None:
+        diagnostic = item.data(0, Qt.ItemDataRole.UserRole)
+
+        if isinstance(diagnostic, Diagnostic):
+            self.diagnostic_selected.emit(diagnostic)

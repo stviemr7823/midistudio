@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QHBoxLayout,
     QLabel,
     QStackedWidget,
     QTabBar,
@@ -39,7 +40,13 @@ class TabbedViewport3D(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.tab_bar)
+        self.header_layout = QHBoxLayout()
+        self.header_layout.setContentsMargins(0, 0, 0, 0)
+        self.header_layout.setSpacing(6)
+        self.header_layout.addWidget(self.tab_bar)
+        self.header_layout.addStretch(1)
+
+        layout.addLayout(self.header_layout)
         layout.addWidget(self.stack, 1)
 
         self._add_view(
@@ -56,6 +63,10 @@ class TabbedViewport3D(QWidget):
 
         self.tab_bar.currentChanged.connect(self._on_tab_changed)
         self._on_tab_changed(0)
+
+    def install_camera_control(self, control):
+        self.header_layout.addWidget(control)
+        control.setToolTip("Velocity view camera mode")
 
     def _placeholder(self, name):
         label = QLabel(f"{name}\nUnder development")
