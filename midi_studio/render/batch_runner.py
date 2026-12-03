@@ -14,7 +14,7 @@ from PySide6.QtCore import QObject, QProcess, Signal
 from midi_studio.models import RenderOptions, SynthConfig
 from midi_studio.engine.acoustic_checks import run_acoustic_checks
 from midi_studio.engine.diagnostics import Diagnostic
-from midi_studio.engine.dry_wav_cache import DryWavCache
+from midi_studio.audio.dry_wav_cache import DryWavCache
 from midi_studio.audio.wav_io import read_wav_float64
 from midi_studio.models import MidiDocument, RenderOptions, SynthConfig
 from midi_studio.platform_env import find_fluidsynth_cli, find_mp3_encoder
