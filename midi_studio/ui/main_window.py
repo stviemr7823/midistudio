@@ -44,6 +44,7 @@ from midi_studio.platform_env import user_profiles_path
 from midi_studio.engine.playability import run_playability
 from midi_studio.ui.problems_panel import ProblemsPanel
 from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
+from midi_studio.ui.viewport_tabs import TabbedViewport3D
 
 
 class _MidiLoadWorker(QObject):
@@ -150,6 +151,8 @@ class MainWindow(QMainWindow):
         top_splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.viewport = SequenceViewport3D()
+        self.viewport_tabs = TabbedViewport3D(self.viewport)
+        top_splitter.addWidget(self.viewport_tabs)
 
         right_panel = QWidget()
         right_lay = QVBoxLayout(right_panel)
@@ -162,7 +165,6 @@ class MainWindow(QMainWindow):
         right_lay.addWidget(self.score_overview)
         right_lay.addWidget(self.channel_panel, 1)
 
-        top_splitter.addWidget(self.viewport)
         top_splitter.addWidget(right_panel)
         top_splitter.setStretchFactor(0, 3)
         top_splitter.setStretchFactor(1, 1)
@@ -239,7 +241,7 @@ class MainWindow(QMainWindow):
         self.transport.stop_clicked.connect(self._stop_playback)
         self.transport.seek_requested.connect(self._seek_playback)
         self.transport.cam_combo.setEnabled(True)
-        self.transport.camera_mode_changed.connect(self.viewport.set_camera_mode)
+        self.transport.camera_mode_changed.connect(self.viewport_tabs.set_camera_mode)
 
         self.live_player.playback_finished.connect(self._on_playback_finished)
         self.live_player.status_message.connect(self.log.appendPlainText)
@@ -329,7 +331,7 @@ class MainWindow(QMainWindow):
             f"{len(doc.channels)} channel(s), {doc.duration_bars} bars."
         )
         self._prepare_live_playback(doc)
-        self.viewport.set_document(doc)
+        self.viewport_tabs.set_document(doc)
         self._refresh_diagnostics()
 
     def _on_midi_load_failed(self, error_msg: str) -> None:
@@ -353,7 +355,7 @@ class MainWindow(QMainWindow):
     def _refresh_diagnostics(self) -> None:
         if self.active_doc is None:
             self.problems_panel.set_diagnostics([])
-            self.viewport.set_diagnostics([])
+            self.viewport_tabs.set_diagnostics([])
             idx = self.tabs.indexOf(self.problems_panel)
             if idx >= 0:
                 self.tabs.setTabText(idx, "Problems (0)")
@@ -362,7 +364,7 @@ class MainWindow(QMainWindow):
         symbolic = run_playability(self.active_doc, self.instrument_registry)
         diagnostics = coalesce_diagnostics([*symbolic, *self._acoustic_diagnostics])
         self.problems_panel.set_diagnostics(diagnostics)
-        self.viewport.set_diagnostics(diagnostics)
+        self.viewport_tabs.set_diagnostics(diagnostics)
         idx = self.tabs.indexOf(self.problems_panel)
         if idx >= 0:
             self.tabs.setTabText(idx, f"Problems ({len(diagnostics)})")
@@ -398,7 +400,7 @@ class MainWindow(QMainWindow):
             self.transport.set_playing(True)
 
     def _stop_playback(self) -> None:
-        self.viewport.set_playhead(0.0, playing=False)
+        self.viewport_tabs.set_playhead(0.0, playing=False)
         self._sync_timer.stop()
         self.live_player.stop()
         self.transport.set_playing(False)
@@ -411,7 +413,7 @@ class MainWindow(QMainWindow):
         self.live_player.seek(tick)
         bar, beat = self._tick_to_bar_beat(tick, self.active_doc)
         self.transport.set_position(target_sec, bar, beat)
-        self.viewport.set_playhead(target_sec, playing=self.live_player.is_playing)
+        self.viewport_tabs.set_playhead(target_sec, playing=self.live_player.is_playing)
 
     def _sync_playback_ui(self) -> None:
         if self.active_doc is None:
@@ -430,7 +432,7 @@ class MainWindow(QMainWindow):
         sec = tick_to_seconds(tick, self.active_doc.tempo_map, self.active_doc.ticks_per_beat)
         bar, beat = self._tick_to_bar_beat(tick, self.active_doc)
         self.transport.set_position(sec, bar, beat)
-        self.viewport.set_playhead(sec, playing=True)
+        self.viewport_tabs.set_playhead(sec, playing=True)
 
     def _on_playback_finished(self) -> None:
         self._sync_timer.stop()
@@ -449,7 +451,7 @@ class MainWindow(QMainWindow):
 
     def _on_mix_state_changed(self, vis: list[bool], muted: list[bool], solo: list[bool]) -> None:
         self.live_player.set_channel_mix(muted, solo)
-        self.viewport.set_channel_mix(vis, muted, solo)
+        self.viewport_tabs.set_channel_mix(vis, muted, solo)
 
     @staticmethod
     def _tick_to_bar_beat(tick: int, doc: MidiDocument) -> tuple[int, int]:
