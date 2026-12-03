@@ -6,7 +6,7 @@ import struct
 from pathlib import Path
 from typing import Iterable
 
-from midi_studio.models import PresetEntry, SoundFontStack
+from midi_studio.audio.models import PresetEntry, SoundFontStack
 
 
 def inspect_sf2(path: Path) -> list[PresetEntry]:
