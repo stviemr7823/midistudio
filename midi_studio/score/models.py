@@ -3,7 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
+
+import numpy as np
+
+from midi_studio.midi.measure_map import MeasureMap
+from midi_studio.midi.models import (
+    TempoPoint,
+    TimeSig,
+    KeySig,
+    empty_notes_array,
+)
 
 from midi_studio.score.note_activity import NoteActivity
 from midi_studio.score.melodic_measurement import MelodicMeasurement
@@ -42,3 +53,27 @@ class ChannelSummary:
     @property
     def display_name(self) -> str:
         return self.sf_name or self.gm_name or f"Channel {self.channel + 1}"
+
+
+@dataclass
+class MidiDocument:
+    filepath: Path
+    raw_midi: Any  # mido.MidiFile
+    format: int
+    ticks_per_beat: int
+    duration_seconds: float
+    duration_bars: int
+    total_notes: int = 0
+    note_density: float = 0.0
+    dynamic_range: dict[str, float] = field(default_factory=dict)
+    tempo_map: list[TempoPoint] = field(default_factory=list)
+    time_signatures: list[TimeSig] = field(default_factory=list)
+    key_signatures: list[KeySig] = field(default_factory=list)
+    channels: dict[int, ChannelSummary] = field(default_factory=dict)
+    sections: list[SectionSummary] = field(default_factory=list)
+    form_observations: list[str] = field(default_factory=list)
+    brief_text: str = ""
+    notes: np.ndarray = field(default_factory=empty_notes_array)
+    errors: list[str] = field(default_factory=list)
+    measure_map: Optional[MeasureMap] = None
+    activity: Optional[NoteActivity] = None

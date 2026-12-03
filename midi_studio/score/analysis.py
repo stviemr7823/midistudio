@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from midi_studio.midi.source import MidiSource
-from midi_studio.models import MidiDocument
+from midi_studio.score.models import MidiDocument
 from midi_studio.score.models import (
     ChannelSummary,
     SectionSummary,

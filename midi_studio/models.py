@@ -30,28 +30,7 @@ from midi_studio.score.models import (
 
 
 
-@dataclass
-class MidiDocument:
-    filepath: Path
-    raw_midi: Any  # mido.MidiFile
-    format: int
-    ticks_per_beat: int
-    duration_seconds: float
-    duration_bars: int
-    total_notes: int = 0
-    note_density: float = 0.0
-    dynamic_range: dict[str, float] = field(default_factory=dict)
-    tempo_map: list[TempoPoint] = field(default_factory=list)
-    time_signatures: list[TimeSig] = field(default_factory=list)
-    key_signatures: list[KeySig] = field(default_factory=list)
-    channels: dict[int, ChannelSummary] = field(default_factory=dict)
-    sections: list[SectionSummary] = field(default_factory=list)
-    form_observations: list[str] = field(default_factory=list)
-    brief_text: str = ""
-    notes: np.ndarray = field(default_factory=empty_notes_array)
-    errors: list[str] = field(default_factory=list)
-    measure_map: Optional[MeasureMap] = None
-    activity: Optional[NoteActivity] = None
+from midi_studio.score.models import MidiDocument
 
 
 from midi_studio.audio.models import (

@@ -7,10 +7,10 @@ from typing import Optional
 
 import numpy as np
 
-from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
+from midi_studio.diagnostics import Diagnostic, coalesce_diagnostics
 from midi_studio.midi.gm_spec import midi_note_name
 from midi_studio.score.instrument_profiles import InstrumentProfile, InstrumentRegistry
-from midi_studio.models import MidiDocument
+from midi_studio.score.models import MidiDocument
 
 
 def _can_bow_double_stop(pitches: list[int], profile: InstrumentProfile) -> bool:

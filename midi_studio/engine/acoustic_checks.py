@@ -7,9 +7,9 @@ from typing import Optional
 
 import numpy as np
 
-from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
+from midi_studio.diagnostics import Diagnostic, coalesce_diagnostics
 from midi_studio.midi.source import tick_to_seconds
-from midi_studio.models import MidiDocument
+from midi_studio.score.models import MidiDocument
 from midi_studio.audio.acoustic_measurement import (
     measure_waveform,
     _lowpass_mono,
