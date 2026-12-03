@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+from collections import deque
 import warnings
 from pathlib import Path
 from typing import Optional
@@ -16,6 +17,11 @@ from midi_studio.engine.gm_spec import (
     is_percussion_channel,
 )
 from midi_studio.engine.measure_map import build_measure_map
+from midi_studio.engine.melodic_measurement import measure_melodic_motion
+from midi_studio.engine.note_activity import (
+    measure_note_activity,
+    measure_channel_activity,
+)
 from midi_studio.models import (
     NOTE_DTYPE,
     ChannelSummary,
@@ -202,22 +208,57 @@ def analyze_midi(
     ch_pitches: dict[int, list[int]] = {}
     ch_velocities: dict[int, list[int]] = {}
     all_velocities: list[int] = []
+    extraction_errors: list[str] = []
 
-    for track in mid.tracks:
+    for track_index, track in enumerate(mid.tracks):
         tick = 0
-        active: dict[tuple[int, int], tuple[int, int]] = {}
+
+        # Track-local FIFO pairing for overlapping
+        # notes sharing the same channel and pitch.
+        active: dict[
+            tuple[int, int],
+            deque[tuple[int, int]],
+        ] = {}
         for msg in track:
             tick += msg.time
             if msg.type == "note_on" and msg.velocity > 0:
-                active[(msg.channel, msg.note)] = (tick, msg.velocity)
+                key = (msg.channel, msg.note)
+                pending = active.setdefault(key, deque())
+
+                if pending:
+                    extraction_errors.append(
+                        f"overlapping_note_on: track={track_index} "
+                        f"channel={msg.channel + 1} "
+                        f"pitch={msg.note} tick={tick}"
+                    )
+
+                pending.append((tick, msg.velocity))
             elif msg.type == "note_off" or (msg.type == "note_on" and msg.velocity == 0):
                 key = (msg.channel, msg.note)
                 if key in active:
-                    start_tick, vel = active.pop(key)
-                    dur_ticks = max(1, tick - start_tick)
-                    start_sec = tick_to_seconds(start_tick, tempo_timeline, tpb)
-                    end_sec = tick_to_seconds(tick, tempo_timeline, tpb)
-                    dur_sec = max(0.001, end_sec - start_sec)
+                    pending = active[key]
+                    start_tick, vel = pending.popleft()
+
+                    if not pending:
+                        del active[key]
+
+                    dur_ticks = tick - start_tick
+
+                    start_sec = tick_to_seconds(
+                        start_tick, tempo_timeline, tpb
+                    )
+                    end_sec = tick_to_seconds(
+                        tick, tempo_timeline, tpb
+                    )
+
+                    dur_sec = end_sec - start_sec
+
+                    if dur_ticks == 0:
+                        extraction_errors.append(
+                            f"zero_duration_note: track={track_index} "
+                            f"channel={msg.channel + 1} "
+                            f"pitch={msg.note} tick={tick}"
+                        )
                     bar = measure_map.tick_to_bar(start_tick)
                     raw_notes.append((
                         msg.channel,
@@ -229,13 +270,39 @@ def analyze_midi(
                         dur_sec,
                         bar,
                     ))
-                    ch_pitches.setdefault(msg.channel, []).append(msg.note)
-                    ch_velocities.setdefault(msg.channel, []).append(vel)
-                    all_velocities.append(vel)
+
+                else:
+                    extraction_errors.append(
+                        f"unmatched_note_off: track={track_index} "
+                        f"channel={msg.channel + 1} "
+                        f"pitch={msg.note} tick={tick}"
+                    )
+
+        # Do not manufacture note endings at end-of-track.
+        for (channel, pitch), pending in sorted(active.items()):
+            for start_tick, _velocity in pending:
+                extraction_errors.append(
+                    f"unmatched_note_on: track={track_index} "
+                    f"channel={channel + 1} "
+                    f"pitch={pitch} tick={start_tick}"
+                )
 
     # Sort notes by start_sec for fast binary-search slicing in the 3D viewport
-    raw_notes.sort(key=lambda n: (n[5], n[0], n[1]))
+    raw_notes.sort(key=lambda n: (n[3], n[0], n[1]))
+
+    # Channel statistics must follow note onset chronology,
+    # not note termination or source-track collection order.
+    for note in raw_notes:
+        channel, pitch, velocity = note[:3]
+
+        ch_pitches.setdefault(channel, []).append(pitch)
+        ch_velocities.setdefault(channel, []).append(velocity)
+        all_velocities.append(velocity)
     notes_arr = np.array(raw_notes, dtype=NOTE_DTYPE) if raw_notes else np.zeros(0, dtype=NOTE_DTYPE)
+
+    # Measure symbolic activity from authoritative note records.
+    document_activity = measure_note_activity(notes_arr)
+    channel_activity = measure_channel_activity(notes_arr)
 
     # Build 16-channel summaries (only active channels)
     channels: dict[int, ChannelSummary] = {}
@@ -261,6 +328,11 @@ def analyze_midi(
             avg_velocity=round(sum(vels) / len(vels), 1),
             avg_interval=round(sum(intervals) / len(intervals), 2) if intervals else 0.0,
             is_percussion=is_perc,
+            activity=channel_activity[ch],
+            melodic=measure_melodic_motion(
+                notes_arr[notes_arr["channel"] == ch],
+                is_percussion=is_perc,
+            ),
         )
 
     # Build 16-bar form sections
@@ -313,6 +385,8 @@ def analyze_midi(
         sections=sections,
         notes=notes_arr,
         measure_map=measure_map,
+        activity=document_activity,
+        errors=extraction_errors,
     )
 
     apply_soundfont_stack(doc, sf_stack)
@@ -325,47 +399,68 @@ def analyze_midi(
 
 
 def _build_form_observations(doc: MidiDocument) -> list[str]:
+    """Report bounded observations from symbolic MIDI evidence."""
+
     obs: list[str] = []
 
     if doc.tempo_map:
         bpms = [t.bpm for t in doc.tempo_map]
-        avg = sum(bpms) / len(bpms)
-        if avg < 60:
-            obs.append("Slow tempo — largo range.")
-        elif avg < 80:
-            obs.append("Moderate slow — adagio range.")
-        elif avg < 108:
-            obs.append("Moderate — andante to moderato.")
-        elif avg < 140:
-            obs.append("Brisk — allegro range.")
-        else:
-            obs.append("Fast — presto territory.")
-        if len(set(bpms)) > 1:
-            obs.append(f"Tempo variation present — {len(set(bpms))} distinct markings.")
 
-    ch_count = len(doc.channels)
-    if ch_count == 1:
-        obs.append("Single voice.")
-    elif ch_count == 2:
-        obs.append("Two voices — melody and accompaniment likely.")
-    elif ch_count <= 4:
-        obs.append(f"{ch_count} voices — chamber texture.")
-    elif ch_count > 4:
-        obs.append(f"{ch_count} voices — ensemble or orchestral texture.")
+        distinct = len(set(bpms))
 
-    if doc.note_density > 20:
-        obs.append("Dense, active texture.")
-    elif doc.note_density > 8:
-        obs.append("Moderately active texture.")
-    elif doc.note_density > 0:
-        obs.append("Spare, open texture.")
+        if distinct > 1:
+            obs.append(
+                f"Tempo variation: {distinct} distinct BPM "
+                f"values, range {min(bpms)}–{max(bpms)} BPM."
+            )
 
-    span = doc.dynamic_range.get("range", 0)
-    if span > 80:
-        obs.append("Wide dynamic range — expressive contrast.")
-    elif span > 40:
-        obs.append("Moderate dynamic range.")
-    elif span > 0:
-        obs.append("Narrow dynamic range.")
+    if doc.channels:
+        pitched = sum(
+            not s.is_percussion
+            for s in doc.channels.values()
+        )
+
+        percussion = sum(
+            s.is_percussion
+            for s in doc.channels.values()
+        )
+
+        obs.append(
+            f"{pitched} active pitched MIDI channel(s), "
+            f"{percussion} percussion channel(s)."
+        )
+
+        measured = [
+            s.melodic
+            for s in doc.channels.values()
+            if s.melodic is not None
+            and s.melodic.available
+        ]
+
+        if measured:
+            obs.append(
+                "Qualified melodic interval measurements "
+                f"available for {len(measured)} channel(s)."
+            )
+
+        overlapping = [
+            s for s in doc.channels.values()
+            if not s.is_percussion
+            and s.activity is not None
+            and s.activity.peak_polyphony > 1
+        ]
+
+        if overlapping:
+            obs.append(
+                f"Overlapping pitched notes occur in "
+                f"{len(overlapping)} channel(s)."
+            )
+
+    if doc.activity is not None:
+        if doc.activity.zero_duration_count:
+            obs.append(
+                f"{doc.activity.zero_duration_count} "
+                "zero-duration note(s) preserved."
+            )
 
     return obs

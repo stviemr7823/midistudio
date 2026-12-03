@@ -9,6 +9,8 @@ from typing import Any, Optional
 import numpy as np
 
 from midi_studio.engine.measure_map import MeasureMap
+from midi_studio.engine.note_activity import NoteActivity
+from midi_studio.engine.melodic_measurement import MelodicMeasurement
 
 # Structured NumPy dtype for fast sliding-window slicing in the 3D viewport.
 NOTE_DTYPE = np.dtype([
@@ -95,6 +97,8 @@ class ChannelSummary:
     avg_velocity: float = 0.0
     avg_interval: float = 0.0
     is_percussion: bool = False
+    activity: Optional[NoteActivity] = None
+    melodic: Optional[MelodicMeasurement] = None
 
     @property
     def display_name(self) -> str:
@@ -122,6 +126,7 @@ class MidiDocument:
     notes: np.ndarray = field(default_factory=empty_notes_array)
     errors: list[str] = field(default_factory=list)
     measure_map: Optional[MeasureMap] = None
+    activity: Optional[NoteActivity] = None
 
 
 @dataclass(slots=True)
