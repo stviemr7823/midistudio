@@ -14,8 +14,8 @@ from midi_studio.midi.gm_spec import (
     instrument_name,
     is_percussion_channel,
 )
-from midi_studio.engine.melodic_measurement import measure_melodic_motion
-from midi_studio.engine.note_activity import (
+from midi_studio.score.melodic_measurement import measure_melodic_motion
+from midi_studio.score.note_activity import (
     measure_note_activity,
     measure_channel_activity,
 )

@@ -5,8 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from midi_studio.engine.note_activity import NoteActivity
-from midi_studio.engine.melodic_measurement import MelodicMeasurement
+from midi_studio.score.note_activity import NoteActivity
+from midi_studio.score.melodic_measurement import MelodicMeasurement
 
 
 @dataclass(slots=True)

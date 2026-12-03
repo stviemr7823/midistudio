@@ -9,8 +9,8 @@ from typing import Any, Optional
 import numpy as np
 
 from midi_studio.midi.measure_map import MeasureMap
-from midi_studio.engine.note_activity import NoteActivity
-from midi_studio.engine.melodic_measurement import MelodicMeasurement
+from midi_studio.score.note_activity import NoteActivity
+from midi_studio.score.melodic_measurement import MelodicMeasurement
 
 from midi_studio.midi.models import (
     NOTE_DTYPE,
