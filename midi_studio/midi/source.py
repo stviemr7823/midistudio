@@ -10,7 +10,7 @@ from pathlib import Path
 import mido
 import numpy as np
 
-from midi_studio.engine.measure_map import (
+from midi_studio.midi.measure_map import (
     MeasureMap,
     build_measure_map,
 )

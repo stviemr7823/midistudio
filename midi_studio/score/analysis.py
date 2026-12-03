@@ -9,7 +9,7 @@ from midi_studio.score.models import (
     SectionSummary,
 )
 
-from midi_studio.engine.gm_spec import (
+from midi_studio.midi.gm_spec import (
     instrument_family,
     instrument_name,
     is_percussion_channel,
