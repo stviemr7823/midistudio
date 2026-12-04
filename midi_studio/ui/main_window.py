@@ -5,9 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QDragEnterEvent, QDropEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -37,6 +38,7 @@ from midi_studio.render.batch_runner import BatchRenderRunner
 from midi_studio.ui.analysis_panel import AnalysisPanel, ScoreOverviewWidget
 from midi_studio.ui.channel_panel import ChannelPanel
 from midi_studio.ui.render_tabs import RenderTabsController
+from midi_studio.ui.playback_soundfont import PlaybackSoundFontBar
 from midi_studio.ui.viewport_3d import SequenceViewport3D
 from midi_studio.ui.transport_bar import TransportBar
 from midi_studio.engine.instrument_profiles import load_instrument_registry
@@ -59,6 +61,7 @@ class _MidiLoadWorker(QObject):
         self._path = path
         self._sf_stack = sf_stack
 
+    @Slot()
     def run(self) -> None:
         try:
             doc = analyze_midi(self._path, sf_stack=self._sf_stack)
@@ -94,7 +97,7 @@ class MainWindow(QMainWindow):
 
         self.render_tabs.load_settings()
         self.transport.set_gain(self.render_tabs.gain.value())
-        self._reload_soundfont_stack(self.render_tabs.sf_list.items())
+        self._reload_soundfont_stack(self.render_tabs.playback_soundfont_paths())
         self._check_environment()
         self.instrument_registry = load_instrument_registry(user_path=user_profiles_path())
         self._acoustic_diagnostics: list[Diagnostic] = []
@@ -112,13 +115,16 @@ class MainWindow(QMainWindow):
         file_menu.addAction(open_act)
 
         add_sf_act = QAction("Add &SoundFont...", self)
-        add_sf_act.triggered.connect(self.render_tabs.sf_list.add_via_dialog)
+        add_sf_act.triggered.connect(self._manage_playback_soundfonts)
         file_menu.addAction(add_sf_act)
 
         self.export_brief_act = QAction("&Export Brief...", self)
         self.export_brief_act.setEnabled(False)
         self.export_brief_act.triggered.connect(self.export_brief_dialog)
         file_menu.addAction(self.export_brief_act)
+        self.open_render_act = QAction("Render MIDI to Audio...", self)
+        self.open_render_act.triggered.connect(self.show_render_dialog)
+        file_menu.addAction(self.open_render_act)
 
         file_menu.addSeparator()
         quit_act = QAction("&Quit", self)
@@ -199,6 +205,9 @@ class MainWindow(QMainWindow):
 
         # Zone 2 (Middle): Transport Bar
         self.transport = TransportBar()
+        self.open_render_btn = QPushButton("Render...")
+        self.open_render_btn.clicked.connect(self.show_render_dialog)
+        self.transport.layout().addWidget(self.open_render_btn)
         self.viewport_tabs.install_camera_control(
             self.transport.cam_combo
         )
@@ -216,15 +225,19 @@ class MainWindow(QMainWindow):
 
         self.tabs = QTabWidget()
         self.analysis_panel = AnalysisPanel()
+        self.playback_soundfont_bar = PlaybackSoundFontBar(self.render_tabs)
+        overview_layout = self.analysis_panel.layout()
+        overview_layout.insertWidget(0, self.playback_soundfont_bar, 0)
+        overview_layout.setStretch(0, 0)
+        overview_layout.setStretch(1, 1)
 
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(5000)
 
         self.problems_panel = ProblemsPanel()
-        self.tabs.addTab(self.analysis_panel, "Musical Brief")
+        self.tabs.addTab(self.analysis_panel, "Overview")
         self.tabs.addTab(self.problems_panel, "Findings (0)")
-        self.tabs.addTab(self.render_tabs.files_tab, "Render Queue")
         self.tabs.addTab(self.render_tabs.audio_tab, "Audio")
         self.tabs.addTab(self.render_tabs.effects_tab, "Effects")
         self.tabs.addTab(self.render_tabs.synth_tab, "Synth")
@@ -244,6 +257,16 @@ class MainWindow(QMainWindow):
 
         bottom_lay.addWidget(self.tabs, 1)
         self.render_tabs.files_tab.layout().addLayout(render_strip)
+
+        self.render_dialog = QDialog(self)
+        self.render_dialog.setWindowTitle("Render MIDI to Audio")
+        self.render_dialog.setModal(False)
+        self.render_dialog.resize(760, 680)
+        dialog_layout = QVBoxLayout(self.render_dialog)
+        dialog_layout.addWidget(self.render_tabs.files_tab, 1)
+        close_button = QPushButton("Close")
+        close_button.clicked.connect(self.render_dialog.close)
+        dialog_layout.addWidget(close_button, 0, Qt.AlignmentFlag.AlignRight)
 
         main_splitter = QSplitter(Qt.Orientation.Vertical)
         self._workspace_splitter = main_splitter
@@ -277,7 +300,10 @@ class MainWindow(QMainWindow):
         self.cancel_btn.clicked.connect(self.batch_runner.cancel)
         self.preview_btn.clicked.connect(self._show_command)
         self.render_tabs.add_active_midi_requested.connect(self._add_active_to_queue)
-        self.render_tabs.soundfonts_changed.connect(self._reload_soundfont_stack)
+        self.render_tabs.playback_soundfont_changed.connect(self._reload_soundfont_stack)
+        self.playback_soundfont_bar.retry_requested.connect(
+            lambda: self._reload_soundfont_stack(self.render_tabs.playback_soundfont_paths())
+        )
         self.render_tabs.synth_config_changed.connect(self._on_synth_config_changed)
 
         self.channel_panel.mix_state_changed.connect(self._on_mix_state_changed)
@@ -312,19 +338,38 @@ class MainWindow(QMainWindow):
     # ── SoundFont Stack ───────────────────────────────────────────────────────
 
     def _reload_soundfont_stack(self, sf_paths: list[str]) -> None:
+        tick = 0
+        if self.active_doc is not None:
+            if self.play_pause_act.isEnabled():
+                tick = self.live_player.current_tick()
+            self._sync_timer.stop()
+            self.live_player.stop()
         self.sf_stack = load_soundfont_stack(sf_paths)
+        self.playback_soundfont_bar.refresh()
         self.log.appendPlainText(
             f"SoundFont stack loaded: {len(self.sf_stack.paths)} bank(s), "
             f"{len(self.sf_stack.presets)} preset(s)."
         )
         if self.active_doc is not None:
+            ok = self._prepare_live_playback(self.active_doc)
+            if not ok:
+                self.sf_stack = SoundFontStack()
             apply_soundfont_stack(self.active_doc, self.sf_stack)
             self.active_doc.brief_text = to_brief(self.active_doc)
             self.channel_panel.set_document(self.active_doc)
             self.analysis_panel.set_document(self.active_doc)
-            self._prepare_live_playback(self.active_doc)
+            if ok:
+                sec = tick_to_seconds(tick, self.active_doc.tempo_map,
+                                      self.active_doc.ticks_per_beat)
+                self._seek_playback(min(self.active_doc.duration_seconds, max(0.0, sec)))
+            else:
+                self.viewport_tabs.set_playhead(0.0, playing=False)
 
         self._refresh_diagnostics()
+
+    def _manage_playback_soundfonts(self) -> None:
+        if self._load_thread is None:
+            self.playback_soundfont_bar.manage()
 
     # ── Active MIDI loading (background worker) ───────────────────────────────
 
@@ -382,6 +427,7 @@ class MainWindow(QMainWindow):
         self._stop_playback()
         path = path.absolute()
         self.analyze_composition_act.setEnabled(False)
+        self.playback_soundfont_bar.setEnabled(False)
         self.log.appendPlainText(f"Analyzing MIDI: {path}")
 
         thread = QThread(self)
@@ -389,18 +435,35 @@ class MainWindow(QMainWindow):
         worker.moveToThread(thread)
 
         thread.started.connect(worker.run)
-        worker.finished.connect(self._on_midi_loaded)
-        worker.failed.connect(self._on_midi_load_failed)
+        worker.finished.connect(
+            self._on_midi_loaded,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.failed.connect(
+            self._on_midi_load_failed,
+            Qt.ConnectionType.QueuedConnection,
+        )
         worker.finished.connect(thread.quit)
         worker.failed.connect(thread.quit)
         thread.finished.connect(worker.deleteLater)
-        thread.finished.connect(self._cleanup_load_thread)
+        thread.finished.connect(
+            self._cleanup_load_thread,
+            Qt.ConnectionType.QueuedConnection,
+        )
 
         self._load_thread = thread
         self._load_worker = worker
         thread.start()
 
+    def _require_gui_thread(self) -> None:
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError(
+                "MIDI loading callback outside GUI thread"
+            )
+
+    @Slot(object)
     def _on_midi_loaded(self, doc: MidiDocument) -> None:
+        self._require_gui_thread()
         self.active_doc = doc
         self.active_midi_path = Path(doc.filepath).absolute()
         self.batch_runner.set_active_document(self.active_doc)
@@ -415,20 +478,29 @@ class MainWindow(QMainWindow):
             f"Loaded {doc.filepath.name}: {doc.total_notes} notes, "
             f"{len(doc.channels)} channel(s), {doc.duration_bars} bars."
         )
-        self._prepare_live_playback(doc)
+        if not self._prepare_live_playback(doc):
+            apply_soundfont_stack(doc, SoundFontStack())
+            doc.brief_text = to_brief(doc)
+            self.channel_panel.set_document(doc)
+            self.analysis_panel.set_document(doc)
         self.viewport_tabs.set_document(doc)
         self._refresh_diagnostics()
         self._remember_midi(self.active_midi_path)
 
+    @Slot(str)
     def _on_midi_load_failed(self, error_msg: str) -> None:
+        self._require_gui_thread()
         self.log.appendPlainText(f"Failed to load MIDI: {error_msg}")
         QMessageBox.warning(self, "MIDI Studio", f"Could not load MIDI file:\n{error_msg}")
 
+    @Slot()
     def _cleanup_load_thread(self) -> None:
+        self._require_gui_thread()
         if self._load_thread is not None:
             self._load_thread.deleteLater()
             self._load_thread = None
         self._load_worker = None
+        self.playback_soundfont_bar.setEnabled(True)
 
         self.analyze_composition_act.setEnabled(
             self.active_doc is not None
@@ -460,7 +532,7 @@ class MainWindow(QMainWindow):
 
     # ── Live Playback ─────────────────────────────────────────────────────────
 
-    def _prepare_live_playback(self, doc: MidiDocument) -> None:
+    def _prepare_live_playback(self, doc: MidiDocument) -> bool:
         self._sync_timer.stop()
         self.transport.set_duration(doc.duration_seconds)
         self.transport.set_playing(False)
@@ -469,15 +541,21 @@ class MainWindow(QMainWindow):
             self.transport.set_enabled_state(False)
             self.play_pause_act.setEnabled(False)
             self.stop_act.setEnabled(False)
-            return
+            self.playback_soundfont_bar.set_status("Live playback unavailable")
+            return False
 
-        ok = self.live_player.load_midi(doc.filepath, self.render_tabs.to_synth_config())
+        ok = self.live_player.load_midi(doc.filepath, self.render_tabs.to_playback_config())
         self.transport.set_enabled_state(ok)
         self.play_pause_act.setEnabled(ok)
         self.stop_act.setEnabled(ok)
+        self.playback_soundfont_bar.set_status(
+            "Ready" if ok else "Playback load failed — see Log"
+        )
+        return ok
 
     def _toggle_play_pause(self) -> None:
-        if self.active_doc is None or not self.live_player.available:
+        if (self.active_doc is None or not self.live_player.available
+                or not self.play_pause_act.isEnabled()):
             return
         if self.live_player.is_playing:
             self.live_player.pause()
@@ -558,11 +636,11 @@ class MainWindow(QMainWindow):
             self.render_tabs.gain.blockSignals(True)
             self.render_tabs.gain.setValue(gain)
             self.render_tabs.gain.blockSignals(False)
-        self.live_player.apply_synth_config(self.render_tabs.to_synth_config())
+        self.live_player.apply_synth_config(self.render_tabs.to_playback_config())
 
     def _on_synth_config_changed(self) -> None:
         self.transport.set_gain(self.render_tabs.gain.value())
-        self.live_player.apply_synth_config(self.render_tabs.to_synth_config())
+        self.live_player.apply_synth_config(self.render_tabs.to_playback_config())
 
     # ── Export & Queue ────────────────────────────────────────────────────────
 
@@ -627,6 +705,11 @@ class MainWindow(QMainWindow):
 
     # ── Batch rendering ───────────────────────────────────────────────────────
 
+    def show_render_dialog(self) -> None:
+        self.render_dialog.show()
+        self.render_dialog.raise_()
+        self.render_dialog.activateWindow()
+
     def _validate_render_inputs(self) -> Optional[tuple[list[str], object, object]]:
         synth = self.render_tabs.to_synth_config()
         opts = self.render_tabs.to_render_options()
@@ -663,7 +746,7 @@ class MainWindow(QMainWindow):
         if not validated:
             return
         midis, synth, opts = validated
-        self.tabs.setCurrentWidget(self.render_tabs.files_tab)
+        self.show_render_dialog()
         self.batch_runner.set_active_document(self.active_doc)
         self.batch_runner.start_batch(midis, synth, opts)
 
@@ -672,7 +755,10 @@ class MainWindow(QMainWindow):
         if not validated:
             return
         midis, synth, opts = validated
+        self.render_dialog.hide()
         self.tabs.setCurrentWidget(self.log)
+        self.raise_()
+        self.activateWindow()
         for line in self.batch_runner.preview_command(midis[0], synth, opts):
             self.log.appendPlainText(line)
 
@@ -684,12 +770,10 @@ class MainWindow(QMainWindow):
         self.render_btn.setEnabled(not running)
         self.cancel_btn.setEnabled(running)
 
-        index = self.tabs.indexOf(self.render_tabs.files_tab)
-        if index >= 0:
-            self.tabs.setTabText(
-                index,
-                "Render Queue (Running)" if running else "Render Queue",
-            )
+        self.render_dialog.setWindowTitle(
+            "Render MIDI to Audio (Running)" if running else "Render MIDI to Audio"
+        )
+        self.open_render_btn.setText("Render (Running)..." if running else "Render...")
 
     def _show_about(self) -> None:
         QMessageBox.about(

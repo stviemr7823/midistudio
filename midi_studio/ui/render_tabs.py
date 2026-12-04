@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from PySide6.QtCore import QObject, QSettings, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,26 +25,31 @@ from midi_studio.platform_env import default_soundfont
 from midi_studio.render.batch_runner import FILE_TYPES, INTERP, MP3_QUALITY, SAMPLE_FORMATS
 from midi_studio.ui.widgets import CHORUS_PRESETS, REVERB_PRESETS, FileList, PresetBar, ispin, spin
 from pathlib import Path
+from midi_studio.ui.playback_soundfont import PlaybackSoundFontBar
 
 
 class RenderTabsController(QObject):
     """Owns the four FluidSynth/batch-render tabs and their QSettings persistence."""
 
     soundfonts_changed = Signal(list)
+    soundfont_library_changed = Signal()
+    playback_soundfont_changed = Signal(list)
     synth_config_changed = Signal()
     add_active_midi_requested = Signal()
 
     def __init__(self, settings: QSettings, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.soundfont_library: list[str] = []
+        self.playback_soundfont: str = ""
 
-        self.files_tab = self._build_files_tab()
         self.audio_tab = self._build_audio_tab()
+        self.files_tab = self._build_files_tab()
         self.effects_tab = self._build_effects_tab()
         self.synth_tab = self._build_synth_tab()
 
         self.sf_list.items_changed.connect(
-            lambda: self.soundfonts_changed.emit(self.sf_list.items())
+            self._on_render_soundfonts_changed
         )
 
     # ── Tab builders ──────────────────────────────────────────────────────────
@@ -79,12 +86,23 @@ class RenderTabsController(QObject):
         self.suffix = QLineEdit()
         self.suffix.setPlaceholderText("optional, e.g. _gm")
         form.addRow("Name suffix:", self.suffix)
+        form.addRow("File type:", self.ftype)
+        form.addRow("Sample format:", self.sfmt)
+        form.addRow("Byte order:", self.endian)
+        form.addRow("MP3 quality:", self.mp3q)
+        hint = QLabel("MP3 renders a temporary WAV and encodes with ffmpeg (or lame). "
+                      "Sample format and byte order are ignored for MP3.")
+        hint.setWordWrap(True)
+        form.addRow(hint)
 
-        lists_row = QHBoxLayout()
-        lists_row.addWidget(self.sf_list, 1)
-        lists_row.addWidget(self.midi_list, 1)
-
-        lay.addLayout(lists_row, 1)
+        self.render_soundfont_bar = PlaybackSoundFontBar(self, rendering=True)
+        lay.addWidget(self.render_soundfont_bar, 0)
+        self.layers_toggle = QCheckBox("Advanced SoundFont layers")
+        self.layers_toggle.toggled.connect(self.sf_list.setVisible)
+        lay.addWidget(self.layers_toggle)
+        self.sf_list.hide()
+        lay.addWidget(self.sf_list, 1)
+        lay.addWidget(self.midi_list, 1)
         lay.addWidget(self.add_active_btn)
         lay.addWidget(out)
         return w
@@ -113,17 +131,7 @@ class RenderTabsController(QObject):
         self.gain.valueChanged.connect(lambda _val: self.synth_config_changed.emit())
 
         form.addRow("Sample rate (Hz):", self.rate)
-        form.addRow("File type:", self.ftype)
-        form.addRow("Sample format:", self.sfmt)
-        form.addRow("Byte order:", self.endian)
-        form.addRow("MP3 quality:", self.mp3q)
         form.addRow("Gain:", self.gain)
-        form.addRow(
-            QLabel(
-                "MP3 renders a temporary WAV and encodes with ffmpeg (or lame). "
-                "Sample format and byte order are ignored for MP3."
-            )
-        )
         form.addRow(
             QLabel(
                 "FluidSynth's default gain is 0.2. Raise if renders are quiet; "
@@ -229,6 +237,49 @@ class RenderTabsController(QObject):
         self.sfmt.setEnabled(not is_mp3)
         self.endian.setEnabled(not is_mp3)
 
+    def _on_render_soundfonts_changed(self) -> None:
+        paths = self.sf_list.items()
+        self.soundfont_library = list(dict.fromkeys(
+            self.soundfont_library + paths
+        ))
+        self.soundfonts_changed.emit(paths)
+
+    def set_render_soundfont(self, path: str) -> None:
+        path = str(path)
+        if path and not Path(path).is_file():
+            raise ValueError(f"SoundFont not found: {path}")
+        paths = [path] if path else []
+        if paths != self.sf_list.items():
+            self.sf_list.set_items(paths)
+
+    def playback_soundfont_paths(self) -> list[str]:
+        return (
+            [self.playback_soundfont]
+            if self.playback_soundfont else []
+        )
+
+    def set_playback_soundfont(self, path: str) -> None:
+        path = str(path)
+        if path and not Path(path).is_file():
+            raise ValueError(f"SoundFont not found: {path}")
+
+        if path and path not in self.soundfont_library:
+            self.soundfont_library.append(path)
+
+        if path == self.playback_soundfont:
+            return
+
+        self.playback_soundfont = path
+        self.playback_soundfont_changed.emit(
+            self.playback_soundfont_paths()
+        )
+
+    def to_playback_config(self) -> SynthConfig:
+        return replace(
+            self.to_synth_config(),
+            soundfonts=self.playback_soundfont_paths(),
+        )
+
     def to_synth_config(self) -> SynthConfig:
         try:
             rate = int(self.rate.currentText().strip())
@@ -319,12 +370,30 @@ class RenderTabsController(QObject):
             else:
                 w.setValue(int(val))
 
-        sfs = [p for p in s.value("soundfonts", [], type=list) if Path(p).is_file()]
-        if not sfs:
-            fallback = default_soundfont()
-            if fallback:
-                sfs = [fallback]
+        legacy = s.value("soundfonts", [], type=list)
+        migrated = s.contains("playback/soundfont")
+
+        if migrated:
+            sfs = s.value("render/soundfonts", [], type=list)
+            library = s.value("soundfonts/library", [], type=list)
+            selected = s.value("playback/soundfont", "", type=str)
+        else:
+            sfs = [p for p in legacy if Path(p).is_file()]
+            if not sfs:
+                fallback = default_soundfont()
+                if fallback:
+                    sfs = [str(fallback)]
+            library = list(legacy) + sfs
+            selected = sfs[-1] if sfs else ""
+
+        self.soundfont_library = list(dict.fromkeys(
+            library + sfs + ([selected] if selected else [])
+        ))
+        self.playback_soundfont = selected
         self.sf_list.set_items(sfs)
+
+        if not migrated:
+            self._save_soundfont_settings()
         self.update_mp3_ui()
         self.rv_preset.restore()  # new
         self.ch_preset.restore()
@@ -340,4 +409,15 @@ class RenderTabsController(QObject):
                 s.setValue(name, w.text())
             else:
                 s.setValue(name, w.value())
-        s.setValue("soundfonts", self.sf_list.items())
+        self._save_soundfont_settings()
+
+    def _save_soundfont_settings(self) -> None:
+        self.settings.setValue(
+            "soundfonts/library", self.soundfont_library
+        )
+        self.settings.setValue(
+            "playback/soundfont", self.playback_soundfont
+        )
+        self.settings.setValue(
+            "render/soundfonts", self.sf_list.items()
+        )

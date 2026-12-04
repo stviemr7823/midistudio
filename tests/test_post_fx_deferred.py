@@ -35,7 +35,7 @@ class DeferredPostFxTests(unittest.TestCase):
         window = SimpleNamespace(transport=Mock(), live_player=Mock(), render_tabs=Mock())
         window.render_tabs.gain.value.return_value = 0.75
         config = object()
-        window.render_tabs.to_synth_config.return_value = config
+        window.render_tabs.to_playback_config.return_value = config
         MainWindow._on_synth_config_changed(window)
         window.transport.set_gain.assert_called_once_with(0.75)
         window.live_player.apply_synth_config.assert_called_once_with(config)
@@ -49,7 +49,7 @@ class DeferredPostFxTests(unittest.TestCase):
         for name in ('_refresh_diagnostics', '_on_synth_config_changed'):
             self.assertEqual(names.count(name), 1)
         self.assertNotIn('post_fx', source)
-        self.assertEqual(source.count('self.tabs.addTab(self.analysis_panel, "Musical Brief")'), 1)
+        self.assertEqual(source.count('self.tabs.addTab(self.analysis_panel, "Overview")'), 1)
 
 
 if __name__ == '__main__':
