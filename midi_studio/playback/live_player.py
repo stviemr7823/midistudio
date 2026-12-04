@@ -221,6 +221,7 @@ class LiveFluidPlayer(QObject):
 
         self.stop()
         self._midi_path = midi_path
+        self._retained_tick = 0
         return self._create_player(midi_path)
 
     def _create_player(self, midi_path: Path) -> bool:
@@ -248,42 +249,101 @@ class LiveFluidPlayer(QObject):
     def play(self) -> None:
         if self._lib is None or self._midi_path is None:
             return
-        if self._player is None or self._lib.fluid_player_get_status(self._player) == FLUID_PLAYER_DONE:
-            if not self._create_player(self._midi_path):
-                return
+        if self._is_playing:
+            return
+
+        target = getattr(self, "_retained_tick", 0)
+
+        # Recreate the native player so that a previous
+        # stop or seek cannot discard the intended position.
+        if not self._create_player(self._midi_path):
+            return
+
         assert self._player is not None
-        self._lib.fluid_player_play(self._player)
+
+        if target:
+            rc = self._lib.fluid_player_seek(
+                self._player, target
+            )
+            if rc != 0:
+                self.status_message.emit(
+                    f"Playback seek failed at tick {target}"
+                )
+                return
+
+        if self._lib.fluid_player_play(self._player) != 0:
+            self.status_message.emit(
+                "FluidSynth could not start playback"
+            )
+            return
+
         self._is_playing = True
         self._is_paused = False
 
     def pause(self) -> None:
         if self._lib is None or self._player is None or not self._is_playing:
             return
+
+        self._retained_tick = max(
+            0,
+            int(self._lib.fluid_player_get_current_tick(
+                self._player
+            )),
+        )
+
         self._lib.fluid_player_stop(self._player)
         self._silence_all_channels()
         self._is_playing = False
         self._is_paused = True
 
     def stop(self) -> None:
+        self._retained_tick = 0
+
         if self._lib is None:
             return
+
         if self._player is not None:
             self._lib.fluid_player_stop(self._player)
-            self._lib.fluid_player_seek(self._player, 0)
+
         self._silence_all_channels()
         self._is_playing = False
         self._is_paused = False
 
     def seek(self, tick: int) -> None:
+        target = max(0, int(tick))
+
+        if not self._is_playing:
+            self._retained_tick = target
+            return
+
         if self._lib is None or self._player is None:
             return
+
         self._silence_all_channels()
-        self._lib.fluid_player_seek(self._player, max(0, int(tick)))
+
+        rc = self._lib.fluid_player_seek(
+            self._player, target
+        )
+
+        if rc == 0:
+            self._retained_tick = target
+        else:
+            self.status_message.emit(
+                f"Playback seek failed at tick {target}"
+            )
 
     def current_tick(self) -> int:
+        if not self._is_playing:
+            return getattr(self, "_retained_tick", 0)
+
         if self._lib is None or self._player is None:
             return 0
-        return int(self._lib.fluid_player_get_current_tick(self._player))
+
+        return int(
+            self._lib.fluid_player_get_current_tick(
+                self._player
+            )
+        )
 
     def poll_finished(self) -> bool:
         """Check if fluid_player reached the end of the sequence."""
@@ -293,6 +353,7 @@ class LiveFluidPlayer(QObject):
         if status == FLUID_PLAYER_DONE:
             self._is_playing = False
             self._is_paused = False
+            self._retained_tick = 0
             self.playback_finished.emit()
             return True
         return False

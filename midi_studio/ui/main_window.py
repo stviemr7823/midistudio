@@ -561,10 +561,16 @@ class MainWindow(QMainWindow):
             self.live_player.pause()
             self._sync_timer.stop()
             self.transport.set_playing(False)
+            self._sync_playback_ui()
         else:
             self.live_player.play()
-            self._sync_timer.start()
-            self.transport.set_playing(True)
+            playing = self.live_player.is_playing
+            self.transport.set_playing(playing)
+            if playing:
+                self._sync_timer.start()
+            else:
+                self._sync_timer.stop()
+            self._sync_playback_ui()
 
     def _stop_playback(self) -> None:
         self.viewport_tabs.set_playhead(0.0, playing=False)
@@ -599,7 +605,9 @@ class MainWindow(QMainWindow):
         sec = tick_to_seconds(tick, self.active_doc.tempo_map, self.active_doc.ticks_per_beat)
         bar, beat = self._tick_to_bar_beat(tick, self.active_doc)
         self.transport.set_position(sec, bar, beat)
-        self.viewport_tabs.set_playhead(sec, playing=True)
+        self.viewport_tabs.set_playhead(
+            sec, playing=self.live_player.is_playing
+        )
 
     def _on_playback_finished(self) -> None:
         self._sync_timer.stop()
@@ -614,6 +622,9 @@ class MainWindow(QMainWindow):
                 bar, beat = doc.duration_bars, 1
             self.transport.set_position(
                 doc.duration_seconds, bar, beat
+            )
+            self.viewport_tabs.set_playhead(
+                doc.duration_seconds, playing=False
             )
 
     def _on_mix_state_changed(self, vis: list[bool], muted: list[bool], solo: list[bool]) -> None:
