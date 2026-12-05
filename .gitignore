@@ -6,3 +6,26 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
+
+# Local configuration
+/.env
+/.env.*
+!/.env.example
+/midi_studio/models.json
+
+# Local musical resources
+/soundfont/
+/sample.mid
+/sample[0-9]*.mid
+
+# Reference equipment pending redistribution review
+/midi_studio/data/II4f-1-musical-reference.zip
+
+# Generated equipment
+.pytest_cache/
+*.sqlite
+*.sqlite3
+*.db
+
+# Local editor settings
+.idea/workspace.xml

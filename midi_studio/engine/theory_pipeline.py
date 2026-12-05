@@ -21,6 +21,11 @@ from midi_studio.score.analysis import analyze_source
 from midi_studio.score.vertical import reconstruct_verticals
 from midi_studio.score.continuity import analyze_continuity
 from midi_studio.score.sequences import extract_sequences
+from midi_studio.score.melodic_organization import melodic_organization
+from midi_studio.score.accompaniment import accompaniment_patterns
+from midi_studio.score.scale_characteristics import scale_characteristics
+from midi_studio.score.expressive_characteristics import expressive_characteristics
+from midi_studio.score.articulation_characteristics import articulation_characteristics
 
 from midi_studio.score.repetition import (
     Representation,
@@ -33,6 +38,7 @@ from midi_studio.score.tonality import (
 )
 
 from midi_studio.score.harmony import classify_verticals
+from midi_studio.score.consonance import consonance_profiles
 
 from midi_studio.score.harmonic_progressions import (
     build_timelines,
@@ -79,7 +85,7 @@ from midi_studio.engine.evidence_store import (
 )
 
 
-PIPELINE_VERSION = "theory-pipeline-v3"
+PIPELINE_VERSION = "theory-pipeline-v10"
 
 PITCH_CLASSES = (
     "C","C#","D","Eb","E","F",
@@ -184,6 +190,106 @@ def chord_label(run):
     )
 
 
+
+# Recognizable, nonsymmetrical chord structures.
+# Entries are ordered chord-member intervals above the root.
+_INVERSION_STRUCTURES = {
+    (0, 4, 7),
+    (0, 3, 7),
+    (0, 3, 6),
+    (0, 4, 7, 10),
+    (0, 4, 7, 11),
+    (0, 3, 7, 10),
+}
+
+
+def qualify_inversion(root_pc, structure, bass_pc, inversion):
+    """Qualify inversion only when chord and bass agree.
+
+    The root remains a provisional harmonic interpretation.
+    Symmetrical and unrecognized collections are excluded.
+    """
+
+    structure = tuple(structure)
+
+    if structure not in _INVERSION_STRUCTURES:
+        return None
+
+    if root_pc is None or bass_pc is None:
+        return None
+
+    interval = (bass_pc - root_pc) % 12
+
+    if interval not in structure:
+        return None
+
+    expected = structure.index(interval)
+
+    if inversion != expected:
+        return None
+
+    return expected
+
+
+def inversion_reporting_runs(harmony):
+    """Consolidate adjacent observations for reporting only.
+
+    Unlike progression runs, these retain the actual bass
+    and qualified inversion. No recurrence policy is changed.
+    """
+
+    rows = []
+
+    for observation in harmony.observations:
+        v = observation.vertical
+        h = observation.interpretation
+
+        if h is None or h.root_pc is None:
+            continue
+
+        root = h.root_pc
+        pcs = tuple(sorted(set(v.pitch_classes)))
+
+        structure = tuple(
+            sorted((pc - root) % 12 for pc in pcs)
+        )
+
+        bass = (
+            v.bass_pitch % 12
+            if v.bass_pitch is not None else None
+        )
+
+        inversion = None
+
+        if bass == h.bass_pc:
+            inversion = qualify_inversion(
+                root, structure, bass, h.inversion
+            )
+
+        key = (root, structure, pcs, bass, inversion)
+
+        if (
+            rows
+            and rows[-1]["end_tick"] == v.start_tick
+            and rows[-1]["key"] == key
+        ):
+            rows[-1]["end_tick"] = v.end_tick
+            continue
+
+        rows.append({
+            "start_tick": v.start_tick,
+            "end_tick": v.end_tick,
+            "key": key,
+            "root_pc": root,
+            "structure": structure,
+            "pitch_classes": pcs,
+            "bass_pc": bass,
+            "inversion": inversion,
+        })
+
+    return rows
+
+
 def compact_harmony(harmony,timelines,mapping):
 
     measure_at = location_functions(mapping)
@@ -196,6 +302,13 @@ def compact_harmony(harmony,timelines,mapping):
     )
 
     passages = []
+    reporting_runs = inversion_reporting_runs(harmony)
+    windows = [
+        (mapping.measures[offset].start_tick,
+         mapping.measures[min(count, offset+width)-1].end_tick)
+        for offset in range(0, count, width)
+    ]
+    profiles = consonance_profiles(harmony, windows, mapping.ticks_per_beat)
 
     for offset in range(0,count,width):
 
@@ -209,16 +322,18 @@ def compact_harmony(harmony,timelines,mapping):
 
         duration = Fraction(0)
 
-        for run in timelines.interpreted:
+        for run in reporting_runs:
 
-            overlap = min(run.end_tick,b)-max(run.start_tick,a)
+            overlap = (
+                min(run["end_tick"], b)
+                - max(run["start_tick"], a)
+            )
 
-            if overlap<=0 or run.state!="classified":
+            if overlap <= 0:
                 continue
 
             duration += overlap
-
-            candidates.append((overlap,run))
+            candidates.append((overlap, run))
 
         # Select a few substantial chordal observations
         # from each reporting window, then order them
@@ -226,7 +341,7 @@ def compact_harmony(harmony,timelines,mapping):
 
         ranked = sorted(
             candidates,
-            key=lambda item:(-item[0],item[1].start_tick),
+            key=lambda item:(-item[0],item[1]["start_tick"]),
         )
 
         selected = []
@@ -235,8 +350,8 @@ def compact_harmony(harmony,timelines,mapping):
         for overlap,run in ranked:
 
             key = (
-                run.root_pc,
-                tuple(run.structure),
+                run["root_pc"],
+                run["structure"],
             )
 
             if key in seen:
@@ -244,15 +359,26 @@ def compact_harmony(harmony,timelines,mapping):
 
             seen.add(key)
 
+            # Reuse the established chord naming policy.
+            from types import SimpleNamespace
+
+            label = chord_label(SimpleNamespace(
+                root_pc=run["root_pc"],
+                structure=run["structure"],
+                pitch_classes=run["pitch_classes"],
+            ))
+
             selected.append({
-                "measure":measure_at(
-                    max(a,run.start_tick)
+                "measure": measure_at(
+                    max(a, run["start_tick"])
                 ),
-                "start_tick":run.start_tick,
-                "end_tick":run.end_tick,
-                "root_pc":run.root_pc,
-                "structure":run.structure,
-                "label":chord_label(run),
+                "start_tick": max(a, run["start_tick"]),
+                "end_tick": min(b, run["end_tick"]),
+                "root_pc": run["root_pc"],
+                "structure": run["structure"],
+                "bass_pc": run["bass_pc"],
+                "inversion": run["inversion"],
+                "label": label,
             })
 
             if len(selected)>=6:
@@ -268,6 +394,7 @@ def compact_harmony(harmony,timelines,mapping):
             "classified_duration_share":
                 float(duration/(b-a)),
             "representative_chords":selected,
+            "consonance":profiles[offset//width],
         })
 
     return {
@@ -624,6 +751,13 @@ def analyze_theory(path):
     )
 
     evidence["additional_theory"] = normalize({
+        "expressive_characteristics":expressive_characteristics(source),
+        "articulation_characteristics": articulation_characteristics(source),
+        "accompaniment":accompaniment_patterns(source, measure_at),
+        "scale_characteristics":scale_characteristics(global_tonality, windows, count),
+        "melodic_organization":melodic_organization(
+            sequences, notes, source.ticks_per_beat
+        ),
         "harmonic_metadata":{
             key:value for key,value in harmonic.items()
             if key!="passages"

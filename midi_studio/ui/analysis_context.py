@@ -2,20 +2,31 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QStandardPaths, QThread
+from PySide6.QtCore import QIODevice, QSaveFile, QStandardPaths, QThread, Signal
+from PySide6.QtGui import QTextDocument, QTextCursor, QTextCharFormat
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
-    QPlainTextEdit,
+    QMessageBox,
+    QTabWidget,
+    QTextEdit,
     QProgressBar,
     QPushButton,
     QVBoxLayout,
 )
 
+from midi_studio.engine.lm_review import (
+    ReviewError,
+    generate_review,
+)
 from midi_studio.engine.evidence_store import EvidenceStore
-from midi_studio.engine.theory_pipeline import publish_theory
+from midi_studio.engine.theory_pipeline import PIPELINE_VERSION, publish_theory
+from midi_studio.engine.report_products import (
+    export_report_evidence, render_general_summary,
+)
 from midi_studio.engine.theory_report import (
     PRESENTATION_VERSION, recover_report_evidence, render_theory_report,
 )
@@ -34,8 +45,8 @@ def default_database():
     return Path(location) / "musical-evidence.sqlite3"
 
 
-def load_analysis_context(path, database):
-    """Return current presentation while preserving immutable evidence."""
+def load_analysis_context(path, database, *, include_products=False):
+    """Read the current report; optionally derive both products from its snapshot."""
 
     store = EvidenceStore(database)
 
@@ -63,16 +74,38 @@ def load_analysis_context(path, database):
             "Published theory report is empty"
         )
 
+    evidence = None
     if record.payload.get("presentation_version") != PRESENTATION_VERSION:
-        text = render_theory_report(
-            recover_report_evidence(store.iter_records(analysis_id))
-        )
+        evidence = recover_report_evidence(store.iter_records(analysis_id))
+        text = render_theory_report(evidence)
 
-    return text, reused
+    if not include_products:
+        return text, reused
+
+    try:
+        if evidence is None:
+            evidence = recover_report_evidence(store.iter_records(analysis_id))
+    except Exception:
+        return text, reused, None, None, "Structured evidence unavailable."
+
+    warnings = []
+    try:
+        summary = render_general_summary(evidence)
+    except Exception:
+        summary = None
+        warnings.append("Summary unavailable.")
+    try:
+        structured = export_report_evidence(evidence, analysis_id, PIPELINE_VERSION)
+    except Exception:
+        structured = None
+        warnings.append("JSON export unavailable.")
+    return text, reused, summary, structured, " ".join(warnings)
 
 
 class _ContextWorker(QThread):
-    """One bounded background publication operation."""
+    """Background analysis and musical review operation."""
+
+    products_ready = Signal()
 
     def __init__(self, path, database, parent=None):
         super().__init__(parent)
@@ -82,18 +115,81 @@ class _ContextWorker(QThread):
 
         self.result = None
         self.error = None
+        self.review_text = None
+        self.review_error = None
+        self.summary_text = None
+        self.json_text = None
+        self.products_warning = ""
 
     def run(self):
         try:
-            self.result = load_analysis_context(
+            products = load_analysis_context(
                 self.path,
                 self.database,
+                include_products=True,
             )
+            if len(products) == 2:
+                report, reused = products
+            else:
+                (report, reused, self.summary_text, self.json_text,
+                 self.products_warning) = products
+            self.result = report, reused
 
         except Exception as exc:
             self.error = (
                 f"{type(exc).__name__}: {exc}"
             )
+            return
+
+        report, _ = self.result
+        self.products_ready.emit()
+
+        try:
+            self.review_text = generate_review(report)
+        except ReviewError as exc:
+            self.review_error = str(exc)
+        except Exception:
+            self.review_error = "Unexpected review failure."
+
+
+class _ReviewDocument(QTextDocument):
+    """Never delegate document resource lookup to Qt or the widget."""
+
+    def loadResource(self, resource_type, url):
+        return None
+
+
+def _render_review(widget, source):
+    document = widget.document()
+    features = QTextDocument.MarkdownFeature
+    document.setMarkdown(
+        source, features.MarkdownDialectGitHub | features.MarkdownNoHTML
+    )
+    # Remove active anchor metadata and replace image objects with inert text.
+    edits = []
+    block = document.begin()
+    while block.isValid():
+        iterator = block.begin()
+        while not iterator.atEnd():
+            fragment = iterator.fragment()
+            if fragment.isValid():
+                fmt = fragment.charFormat()
+                if fmt.isImageFormat() or fmt.isAnchor():
+                    edits.append((fragment.position(), fragment.length(), fmt))
+            iterator += 1
+        block = block.next()
+    cursor = QTextCursor(document)
+    for position, length, fmt in reversed(edits):
+        cursor.setPosition(position)
+        cursor.setPosition(position + length, QTextCursor.MoveMode.KeepAnchor)
+        if fmt.isImageFormat():
+            cursor.insertText("[Image omitted]", QTextCharFormat())
+        else:
+            fmt.setAnchor(False)
+            fmt.setAnchorHref("")
+            fmt.setAnchorNames([])
+            cursor.setCharFormat(fmt)
+    widget.moveCursor(QTextCursor.MoveOperation.Start)
 
 
 class AnalysisContextDialog(QDialog):
@@ -115,12 +211,15 @@ class AnalysisContextDialog(QDialog):
             else default_database()
         )
 
-        self.setWindowTitle("Analysis Context")
+        self.setWindowTitle("Analysis")
         self.setModal(True)
         self.resize(840, 620)
 
         self._busy = True
         self._report_text = None
+        self._detail_text = None
+        self._summary_text = None
+        self._json_text = None
 
         layout = QVBoxLayout(self)
 
@@ -128,7 +227,7 @@ class AnalysisContextDialog(QDialog):
         layout.addWidget(self.source_label)
 
         self.status_label = QLabel(
-            "Generating or retrieving analysis..."
+            "Preparing analysis and musical review..."
         )
 
         self.status_label.setWordWrap(True)
@@ -138,15 +237,30 @@ class AnalysisContextDialog(QDialog):
         self.progress.setRange(0, 0)
         layout.addWidget(self.progress)
 
-        self.text = QPlainTextEdit()
+        self.text = QTextEdit()
+        self.text.setDocument(_ReviewDocument(self.text))
         self.text.setReadOnly(True)
         self.text.setPlaceholderText(
             "Analysis context will appear here."
         )
 
-        layout.addWidget(self.text, 1)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.text, "Musical Review")
+        self.summary_view = QTextEdit()
+        self.summary_view.setReadOnly(True)
+        self.summary_view.setPlaceholderText("Preparing musical summary...")
+        self.tabs.addTab(self.summary_view, "Summary")
+        self.detail_view = QTextEdit()
+        self.detail_view.setReadOnly(True)
+        self.detail_view.setPlaceholderText("Preparing detailed report...")
+        self.tabs.addTab(self.detail_view, "Detailed Report")
+        layout.addWidget(self.tabs, 1)
 
         buttons = QHBoxLayout()
+        self.export_btn = QPushButton("Export JSON")
+        self.export_btn.setEnabled(False)
+        self.export_btn.clicked.connect(self.export_json)
+        buttons.addWidget(self.export_btn)
         buttons.addStretch()
 
         self.copy_btn = QPushButton("Copy Text")
@@ -161,6 +275,7 @@ class AnalysisContextDialog(QDialog):
 
         buttons.addWidget(self.close_btn)
         layout.addLayout(buttons)
+        self.tabs.currentChanged.connect(self._update_copy_state)
 
         self.worker = _ContextWorker(
             self.path,
@@ -168,11 +283,34 @@ class AnalysisContextDialog(QDialog):
             self,
         )
 
+        self.worker.products_ready.connect(self._analysis_ready)
         self.worker.finished.connect(
             self._analysis_finished
         )
 
         self.worker.start()
+
+    def _analysis_ready(self):
+        """Expose deterministic products while the LM request is running."""
+        if self.worker.result is None:
+            return
+        if self._detail_text is not None:
+            return
+        self._detail_text = self.worker.result[0]
+        self._summary_text = self.worker.summary_text
+        self._json_text = self.worker.json_text
+        if self._summary_text is not None:
+            self.summary_view.setPlainText(self._summary_text)
+        else:
+            self.summary_view.setPlainText("Summary unavailable. See Detailed Report.")
+        self.detail_view.setPlainText(self._detail_text)
+        self.export_btn.setEnabled(self._json_text is not None)
+        self._update_copy_state()
+        if self._busy:
+            self.status_label.setText(
+                ("Analysis complete. Preparing musical review... "
+                 + self.worker.products_warning).strip()
+            )
 
     def _analysis_finished(self):
         self._busy = False
@@ -190,27 +328,86 @@ class AnalysisContextDialog(QDialog):
             )
             return
 
+        self._analysis_ready()
         text, reused = self.worker.result
 
-        self._report_text = text
-        self.text.setPlainText(text)
+        if self.worker.review_text is not None:
+            self._report_text = self.worker.review_text
 
-        self.status_label.setText(
-            "Retrieved from persistent cache."
-            if reused
-            else "Analysis complete."
-        )
+            self.status_label.setText(
+                "Musical review complete."
+            )
+        else:
+            self._report_text = None
 
-        self.copy_btn.setEnabled(True)
+            reason = (
+                self.worker.review_error
+                or "Review unavailable."
+            )
+
+            self.status_label.setText(
+                "Showing deterministic summary. "
+                + reason
+            )
+
+        if self.worker.review_text is not None:
+            try:
+                _render_review(self.text, self._report_text)
+            except Exception:
+                self.text.setPlainText(self._report_text)
+        else:
+            self.text.setPlainText("Musical review unavailable. See Summary or Detailed Report.")
+            self.tabs.setCurrentIndex(1 if self._summary_text is not None else 2)
+            if self._summary_text is None:
+                self.status_label.setText("Showing detailed analysis. " + reason)
+
+        if self.worker.products_warning:
+            self.status_label.setText(
+                self.status_label.text() + " " + self.worker.products_warning
+            )
+        self._update_copy_state()
+
+    def _active_text(self):
+        return (self._report_text, self._summary_text, self._detail_text)[
+            self.tabs.currentIndex()
+        ]
+
+    def _update_copy_state(self, *_):
+        self.copy_btn.setEnabled(self._active_text() is not None)
 
     def copy_text(self):
-        if self._report_text is not None:
+        # Preserve the original source, including Markdown and final newline.
+        text = self._active_text()
+        if text is not None:
+            QApplication.clipboard().setText(text)
 
-            # Preserve the displayed report exactly,
-            # including its final newline.
-            QApplication.clipboard().setText(
-                self._report_text
-            )
+    def export_json(self):
+        if self._json_text is None:
+            return
+        dialog = QFileDialog(self, "Export analytical evidence")
+        dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+        dialog.setNameFilter("JSON files (*.json)")
+        dialog.setDefaultSuffix("json")
+        dialog.selectFile(str(self.path.with_name(self.path.stem + "-analysis.json")))
+        if not dialog.exec():
+            return
+        filename = dialog.selectedFiles()[0]
+        if Path(filename).resolve() in (self.path.resolve(), self.database.resolve()):
+            QMessageBox.warning(self, "Export JSON", "Cannot overwrite the MIDI source or evidence database.")
+            return
+        if not self._write_json(filename):
+            QMessageBox.warning(self, "Export JSON", "Unable to save analytical evidence.")
+
+    def _write_json(self, filename):
+        """Write UTF-8 JSON atomically; leave existing files intact on failure."""
+        payload = self._json_text.encode("utf-8")
+        output = QSaveFile(str(filename))
+        if not output.open(QIODevice.OpenModeFlag.WriteOnly):
+            return False
+        if output.write(payload) != len(payload):
+            output.cancelWriting()
+            return False
+        return output.commit()
 
     def accept(self):
         if not self._busy:

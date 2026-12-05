@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from midi_studio.ui.analysis_context import (
     AnalysisContextDialog,
+    ReviewError,
     load_analysis_context,
 )
 
@@ -29,6 +30,14 @@ class AnalysisContextTests(unittest.TestCase):
         )
 
     def setUp(self):
+        # Every dialog test must remain offline.
+        self.review_patch = patch(
+            f"{MODULE}.generate_review",
+            side_effect=ReviewError("Offline test."),
+        )
+        self.review = self.review_patch.start()
+        self.addCleanup(self.review_patch.stop)
+
         self.temp = tempfile.TemporaryDirectory()
 
         self.database = (
@@ -140,7 +149,7 @@ class AnalysisContextTests(unittest.TestCase):
 
         with patch(
             f"{MODULE}.load_analysis_context",
-            return_value=(report, False),
+            return_value=(report, False, "General summary", "{}", ""),
         ):
             dialog = AnalysisContextDialog(
                 "sample.mid",
@@ -149,14 +158,17 @@ class AnalysisContextTests(unittest.TestCase):
 
             try:
                 self.wait_for_dialog(dialog)
+                self.assertEqual(dialog.tabs.currentIndex(), 1)
+                self.assertTrue(dialog.export_btn.isEnabled())
+                self.assertEqual(dialog.detail_view.toPlainText(), dialog.worker.result[0])
 
                 self.assertTrue(
-                    dialog.text.isReadOnly()
+                    dialog.summary_view.isReadOnly()
                 )
 
                 self.assertEqual(
-                    dialog.text.toPlainText(),
-                    report,
+                    dialog.summary_view.toPlainText(),
+                    "General summary",
                 )
 
                 self.assertTrue(
@@ -169,14 +181,14 @@ class AnalysisContextTests(unittest.TestCase):
 
                 self.assertEqual(
                     dialog.status_label.text(),
-                    "Analysis complete.",
+                    "Showing deterministic summary. Offline test.",
                 )
 
                 dialog.copy_text()
 
                 self.assertEqual(
                     self.app.clipboard().text(),
-                    report,
+                    "General summary",
                 )
 
             finally:
@@ -195,14 +207,19 @@ class AnalysisContextTests(unittest.TestCase):
 
             try:
                 self.wait_for_dialog(dialog)
+                self.assertEqual(dialog.tabs.currentIndex(), 2)
+                self.assertFalse(dialog.export_btn.isEnabled())
+                self.review.assert_called_once_with("Cached report")
+                dialog.copy_text()
+                self.assertEqual(self.app.clipboard().text(), "Cached report")
 
                 self.assertEqual(
                     dialog.status_label.text(),
-                    "Retrieved from persistent cache.",
+                    "Showing detailed analysis. Offline test.",
                 )
 
                 self.assertEqual(
-                    dialog.text.toPlainText(),
+                    dialog.detail_view.toPlainText(),
                     "Cached report",
                 )
 
@@ -235,6 +252,8 @@ class AnalysisContextTests(unittest.TestCase):
                     dialog.text.toPlainText(),
                 )
 
+                self.review.assert_not_called()
+
                 self.assertFalse(
                     dialog.copy_btn.isEnabled()
                 )
@@ -243,6 +262,221 @@ class AnalysisContextTests(unittest.TestCase):
                     dialog.close_btn.isEnabled()
                 )
 
+            finally:
+                self.close_dialog(dialog)
+
+
+    def test_lm_review_default(self):
+
+        report = "# Musical Analysis\n\nEvidence.\n"
+        review = "A concise musical interpretation."
+
+        self.review.side_effect = None
+        self.review.return_value = review
+
+        with patch(
+            f"{MODULE}.load_analysis_context",
+            return_value=(report, False, "General summary", "{}", ""),
+        ):
+            dialog = AnalysisContextDialog(
+                "sample.mid",
+                database=self.database,
+            )
+
+            try:
+                self.wait_for_dialog(dialog)
+
+                self.review.assert_called_once_with(report)
+
+                self.assertEqual(
+                    dialog.text.toPlainText(),
+                    review,
+                )
+
+                self.assertEqual(
+                    dialog.status_label.text(),
+                    "Musical review complete.",
+                )
+
+                self.assertTrue(dialog.copy_btn.isEnabled())
+                self.assertTrue(dialog.close_btn.isEnabled())
+
+                dialog.copy_text()
+
+                self.assertEqual(
+                    self.app.clipboard().text(),
+                    review,
+                )
+
+            finally:
+                self.close_dialog(dialog)
+
+    def test_cached_evidence_receives_review(self):
+
+        self.review.side_effect = None
+        self.review.return_value = "Review of cached evidence."
+
+        with patch(
+            f"{MODULE}.load_analysis_context",
+            return_value=("Cached report", True, "General summary", "{}", ""),
+        ):
+            dialog = AnalysisContextDialog(
+                "sample.mid",
+                database=self.database,
+            )
+
+            try:
+                self.wait_for_dialog(dialog)
+
+                self.review.assert_called_once_with(
+                    "Cached report"
+                )
+
+                self.assertEqual(
+                    dialog.text.toPlainText(),
+                    "Review of cached evidence.",
+                )
+
+            finally:
+                self.close_dialog(dialog)
+
+    def test_review_failure_preserves_analysis(self):
+
+        report = "Deterministic musical evidence."
+
+        self.review.side_effect = ReviewError(
+            "Review request timed out."
+        )
+
+        with patch(
+            f"{MODULE}.load_analysis_context",
+            return_value=(report, False, "General summary", "{}", ""),
+        ):
+            dialog = AnalysisContextDialog(
+                "sample.mid",
+                database=self.database,
+            )
+
+            try:
+                self.wait_for_dialog(dialog)
+                self.assertEqual(dialog.tabs.currentIndex(), 1)
+                self.assertTrue(dialog.export_btn.isEnabled())
+                self.assertEqual(dialog.detail_view.toPlainText(), dialog.worker.result[0])
+
+                self.review.assert_called_once_with(report)
+
+                self.assertEqual(
+                    dialog.summary_view.toPlainText(),
+                    "General summary",
+                )
+
+                self.assertEqual(
+                    dialog.status_label.text(),
+                    "Showing deterministic summary. "
+                    "Review request timed out.",
+                )
+
+                self.assertTrue(dialog.copy_btn.isEnabled())
+                self.assertTrue(dialog.close_btn.isEnabled())
+
+                dialog.copy_text()
+
+                self.assertEqual(
+                    self.app.clipboard().text(),
+                    "General summary",
+                )
+
+            finally:
+                self.close_dialog(dialog)
+
+    def test_unexpected_review_failure_is_safe(self):
+
+        self.review.side_effect = RuntimeError(
+            "Private diagnostic detail"
+        )
+
+        with patch(
+            f"{MODULE}.load_analysis_context",
+            return_value=("Original report", False, "General summary", "{}", ""),
+        ):
+            dialog = AnalysisContextDialog(
+                "sample.mid",
+                database=self.database,
+            )
+
+            try:
+                self.wait_for_dialog(dialog)
+                self.assertEqual(dialog.tabs.currentIndex(), 1)
+                self.assertTrue(dialog.export_btn.isEnabled())
+                self.assertEqual(dialog.detail_view.toPlainText(), dialog.worker.result[0])
+
+                self.assertEqual(
+                    dialog.summary_view.toPlainText(),
+                    "General summary",
+                )
+
+                self.assertEqual(
+                    dialog.status_label.text(),
+                    "Showing deterministic summary. "
+                    "Unexpected review failure.",
+                )
+
+            finally:
+                self.close_dialog(dialog)
+
+
+    def test_markdown_presentation_and_source_copy(self):
+        review = "# Harmony\n\n**B♭** and F♯°\n\n| A | B |\n|---|---|\n| I | V |\n"
+        self.review.side_effect = None
+        self.review.return_value = review
+        with patch(f"{MODULE}.load_analysis_context", return_value=("Evidence", False, "General summary", "{}", "")):
+            dialog = AnalysisContextDialog("sample.mid", database=self.database)
+            try:
+                self.wait_for_dialog(dialog)
+                self.assertEqual(dialog.text.document().begin().blockFormat().headingLevel(), 1)
+                self.assertIn("<table", dialog.text.document().toHtml())
+                self.assertIn("B♭ and F♯°", dialog.text.toPlainText())
+                dialog.copy_text()
+                self.assertEqual(self.app.clipboard().text(), review)
+                self.review.assert_called_once_with("Evidence")
+            finally:
+                self.close_dialog(dialog)
+
+    def test_markdown_exception_preserves_source(self):
+        review = "# Original\n\n**Evidence**\n"
+        self.review.side_effect = None
+        self.review.return_value = review
+        with (patch(f"{MODULE}.load_analysis_context", return_value=("Evidence", False, "General summary", "{}", "")),
+              patch(f"{MODULE}._render_review", side_effect=RuntimeError("Formatting failed"))):
+            dialog = AnalysisContextDialog("sample.mid", database=self.database)
+            try:
+                self.wait_for_dialog(dialog)
+                self.assertEqual(dialog.text.toPlainText(), review)
+                dialog.copy_text()
+                self.assertEqual(self.app.clipboard().text(), review)
+                self.review.assert_called_once_with("Evidence")
+            finally:
+                self.close_dialog(dialog)
+
+    def test_untrusted_markdown_is_inert(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QTextDocument
+        review = "# Review\n\n![remote](https://example.invalid/x.png)\n\n![local](file:///etc/passwd)\n\n[Link](https://example.invalid/)\n\n<script>sentinel</script>"
+        self.review.side_effect = None
+        self.review.return_value = review
+        with patch(f"{MODULE}.load_analysis_context", return_value=("Evidence", False, "General summary", "{}", "")):
+            dialog = AnalysisContextDialog("sample.mid", database=self.database)
+            try:
+                self.wait_for_dialog(dialog)
+                doc = dialog.text.document()
+                html = doc.toHtml().lower()
+                self.assertNotIn("<img", html)
+                self.assertNotIn("href=", html)
+                self.assertNotIn("<script", html)
+                self.assertIn("[Image omitted]", dialog.text.toPlainText())
+                self.assertIsNone(doc.loadResource(QTextDocument.ResourceType.ImageResource, QUrl("file:///etc/passwd")))
+                dialog.copy_text()
+                self.assertEqual(self.app.clipboard().text(), review)
             finally:
                 self.close_dialog(dialog)
 

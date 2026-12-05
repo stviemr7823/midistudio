@@ -13,7 +13,7 @@ OCCURRENCE_LIMIT = 8
 
 REPRESENTATION = "recurrence-relative_melodic_combined-8"
 REPORT_VERSION = "compact-theory-v4"
-PRESENTATION_VERSION = "mq01.5"
+PRESENTATION_VERSION = "mt07.3"
 
 def tick(value):
 
@@ -681,6 +681,33 @@ def musical_chord(row):
         return label
     # Familiar named chords need no elementary theory gloss.
     if "collection" not in label.lower():
+        inversion = row.get("inversion")
+        bass = row.get("bass_pc")
+
+        terms = {
+            0: "root position",
+            1: "first inversion",
+            2: "second inversion",
+            3: "third inversion",
+        }
+
+        names = (
+            "C", "C-sharp", "D", "E-flat",
+            "E", "F", "F-sharp", "G",
+            "A-flat", "A", "B-flat", "B",
+        )
+
+        if (
+            type(inversion) is int
+            and inversion in terms
+            and type(bass) is int
+            and 0 <= bass < 12
+        ):
+            return (
+                f"{label} ({terms[inversion]}, "
+                f"{names[bass]} in bass)"
+            )
+
         return label
     if len(pcs) >= 6 and any((a-b) % 12 in (1, 6, 11) for a in pcs for b in pcs):
         return f"{label} (dissonant sonority)"
@@ -738,6 +765,157 @@ def musical_characteristics(evidence):
             out.append(f"Possible Picardy third: {last['label']} at m. {last['measure']}, "
                        "against the leading minor tonal candidate; "
                        "based on representative closing harmony, not a verified final cadence.")
+    return out
+
+
+def melodic_organization_lines(data, channels):
+    if data is None:
+        return []
+    lines=["", "## Motivic material", "",
+           "Recurring three- and four-note candidates; at least three independent occurrences. Recurrence does not establish thematic importance."]
+    for row in data["motives"]:
+        example=row["examples"][0]
+        pitches="–".join(pitch_name(p) for p in example["pitches"])
+        locations=", ".join(f"m. {x['start_measure']} ({instrument(channels,x['channel'])})" for x in row["examples"])
+        flags=", ".join(f.replace("_", " ") for f in row["flags"]) or "recurrence"
+        match=("proportional onset spacing" if "proportional" in row["representation"] else "exact relative pitch and rhythm")
+        lines.append(f"- {row['length']}-note figure {pitches}; "
+                     f"{row['independent']} independent occurrences; {match}; {flags}. Examples: {locations}.")
+        durations=example["durations"]
+        if durations and min(durations)>0:
+            from math import gcd
+            unit=gcd(*durations)
+            lines.append("  Example note-duration proportions: " + ":".join(str(d//unit) for d in durations) + ".")
+    if not data["motives"]:
+        lines.append("No qualifying short motives recovered by this method; this does not establish their absence.")
+    for heading, key in (("Extended melodic passages", "passages"),("Recurring figuration", "figurations")):
+        lines.extend(["", "## "+heading, ""])
+        if not data[key]:
+            lines.append("No qualifying candidates recovered by this method.")
+        for row in data[key]:
+            contour={"arch":"arch-shaped", "valley":"valley-shaped"}.get(row["contour"],row["contour"])
+            lines.append(f"- {instrument(channels,row['channel'])} (ch. {row['channel']+1}), "
+                         f"attacks in {measure_label(row['start_measure'],row['end_attack_measure'])}: "
+                         f"{row['qualification']}; {row['notes']} notes over {row['span_quarters']:.1f} quarter-note units; "
+                         f"{contour} contour, compass {pitch_name(row['pitch_min'])}–{pitch_name(row['pitch_max'])}; "
+                         f"{row['stepwise_share']:.0%} stepwise, {row['repeated_share']:.0%} repeated pitches, "
+                         f"{row['leap_share']:.0%} leaps. Median note duration {row['median_note_quarters']:.2f} quarter-note units.")
+    lines.extend(["", "These are continuing monophonic fragments, not established phrases or principal melodies. Polyphonic and implied lines may be missed; repetitive or rhythmic material may remain among melodic candidates."])
+    return lines
+
+
+def accompaniment_lines(data, channels):
+    if data is None:
+        return []
+    lines = ["", "## Accompaniment and figuration", "",
+             "Pattern candidates from original MIDI attacks, including lowest/highest attack projections. These projections are not established independent voices or accompaniment roles."]
+    for row in data['examples']:
+        loc = measure_label(row['start_measure'], row['end_measure'])
+        prefix = f"- {row['kind'].capitalize()}: {instrument(channels,row['channel'])} (ch. {row['channel']+1}), {loc}; {row['view']}. "
+        if row['kind'] == 'sustained lower note':
+            lines.append(prefix + f"{pitch_name(row['pitch'])} sustained beneath at least two higher attacks in the same channel.")
+        else:
+            def cell_text(cell):
+                return "–".join("/".join(pitch_name(p) for p in attack) for attack in cell)
+            cells = "; ".join(cell_text(cell) for cell in row['example_cells'])
+            lines.append(prefix + f"{row['cycles']} cycles, {row['attacks']} attacks; example cells: {cells}; {row['changed_cycles']} cycles differ in pitch content from the initial cell.")
+    if not data['examples']:
+        lines.append("No qualifying patterns recovered by this method; this does not establish their absence.")
+    lines.append("Candidate counts may overlap across projections and pattern types. Repeated chords may include dyads; sustained lower notes are not necessarily pedal points. Timing tolerance may merge nearby attacks. Musical function remains unverified.")
+    return lines
+
+
+def scale_characteristics_lines(data):
+    if data is None:
+        return []
+    names = ("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+    def pitches(values):
+        return ", ".join(names[p] for p in values) or "none"
+    def labels(values):
+        return "; ".join(f"{v['root']} {v['scale']}" for v in values) or "none"
+    lines = ["", "## Scales and modal characteristics", "",
+             "Duration-weighted pitch-collection compatibility, not modal-tonic determination. Membership is not confidence. Scale labels are possible interpretations of a collection.",
+             f"Qualifying local windows: {data['qualified_window_count']}/{data['window_count']} (overlapping windows; not independent passages)."]
+    for row, location in [(data['global_collection'], 'Global')] + [(w, measure_label(w['start_measure'], w['end_measure'])) for w in data['selected']]:
+        if not row['candidates']:
+            lines.append(f"- {location}: {row['status']} by this method.")
+            continue
+        ref = row['tonal_reference']
+        context = f"{ref['tonic']} {ref['mode']}" if ref else "unavailable"
+        lines.append(f"- {location}: leading major/minor tonal candidate {context} (context only).")
+        for candidate in row['candidates']:
+            lines.append(f"  - Collection {pitches(candidate['pitch_classes'])}; membership {candidate['membership']:.1%}, completeness {candidate['completeness']:.1%}; outside pitches {pitches(candidate['outside'])}; missing {pitches(candidate['missing'])}. Possible labels: {labels(candidate['possible_labels'])}. Labels sharing reference root: {labels(candidate['reference_root_labels'])}.")
+    lines.append("Shared collections and symmetrical scales admit multiple interpretations. Chromatic departures, incomplete collections and changing harmony can produce coincidental fits; failure to qualify does not establish an absence of scale or mode. Minor-scale forms are not necessarily changes of key. Pitch spellings are conventional MIDI pitch-class labels, not score spelling.")
+    return lines
+
+
+def expressive_characteristics_lines(data, channels):
+    if not data:
+        return []
+    out = []
+    for row in data['tempo_trends']:
+        term = 'Accelerando' if row['direction'] == 'rising' else 'Ritardando'
+        out.append(f"- {measure_label(row['start_bar'],row['end_bar'])}: {term} candidate, "
+                   f"{row['initial']:.1f} to {row['final']:.1f} quarter-note BPM.")
+    for row in data['abrupt_passages']:
+        detail = (f"; range {row['minimum']:.1f}–{row['maximum']:.1f}, returning near initial rate"
+                  if row['returned_near_initial'] else
+                  f"; range {row['minimum']:.1f}–{row['maximum']:.1f}")
+        out.append(f"- {measure_label(row['start_bar'],row['end_bar'])}: discrete tempo passage, "
+                   f"{row['initial']:.1f} to {row['final']:.1f} quarter-note BPM{detail} "
+                   f"({row['event_count']} abrupt changes).")
+    for key in ('dynamic_trends','dynamic_contrasts'):
+        for row in data[key]:
+            term = ('Dynamic contrast' if key == 'dynamic_contrasts' else
+                    'Crescendo candidate' if row['direction'] == 'rising' else 'Diminuendo candidate')
+            out.append(f"- {measure_label(row['start'],row['end'])}, "
+                       f"{instrument(channels,int(row['channel']))} (channel {int(row['channel'])+1}): "
+                       f"{term}; mean attack velocity {row['initial']:.1f} to {row['final']:.1f}; "
+                       f"attack density {row['density_min']:.1f}–{row['density_max']:.1f} per quarter note.")
+    if not out:
+        return []
+    return ["", "## Expressive characteristics", "",
+            "Representative MIDI tempo and relative attack-velocity observations, not recovered score markings or acoustic loudness. Changes in texture can influence mean velocity.", "", *out]
+
+
+def articulation_characteristics_lines(data, channels):
+    if not data:
+        return []
+    coverage = data['coverage']
+    out = ["", "## Articulation and ornamentation", "",
+           f"Conservative monophonic coverage: {coverage['retained_notes']} of {coverage['source_notes']} notes ({100*data['coverage_fraction']:.1f}%). "
+           "Overlapping notes are excluded; pedal-active intervals are excluded from duration-based classification. "
+           "MIDI note lifetimes are not acoustic durations or recovered score markings.", ""]
+    if data['extended_alternation_count']:
+        out.append(f"Extended alternating figures: {data['extended_alternation_count']} candidates, not classified as localized ornaments here.")
+    labels = {'detached':'Detached (staccato-like)', 'sustained':'Sustained (tenuto-like)', 'connected':'Connected (legato-like)',
+              'upper_mordent_like':'Upper mordent-like figure', 'lower_mordent_like':'Lower mordent-like figure',
+              'turn_like':'Turn-like figure', 'trill_like':'Trill-like figure', 'grace_note_like':'Grace-note-like figure'}
+    category_order = (
+        'detached',
+        'sustained',
+        'connected',
+        'local_accent',
+        'trill_like',
+        'mordent_like',
+        'turn_like',
+        'grace_note_like',
+    )
+    for key in category_order:
+        items = data['selected'].get(key, [])
+        for row in items:
+            ch = int(row['channel'])
+            prefix = f"- {measure_label(*row['measures'])}, {instrument(channels,ch)} (channel {ch+1}): "
+            kind = row['kind']
+            if key in ('detached','sustained','connected'):
+                detail = f"{labels[kind]} articulation; {row['interval_count']} intervals, mean duration {100*row['mean_ratio']:.1f}% of attack spacing."
+            elif key == 'local_accent':
+                detail = f"Local accent candidate; attack velocity {row['velocity']} versus surrounding median {row['neighbor_median']:.1f}."
+            else:
+                detail = f"{labels[kind]}; MIDI pitches {', '.join(map(str,row['pitches']))}, span {row['span_seconds']:.3f} s."
+            out.append(prefix+detail)
+    if not any(data['selected'].values()):
+        out.append("No representative candidates qualified in the eligible material; this does not establish absence of articulation or ornaments.")
     return out
 
 
@@ -885,14 +1063,31 @@ def render_theory_report(evidence):
             "not principal-melody coverage."
         ) if pitched else "No pitched notes.",
         "",
-        "## Chronological musical account",
-        "",
-        (
-            "The following subdivisions are reporting "
-            "windows, not established formal sections."
-        ),
-        "",
     ])
+
+    lines.extend(melodic_organization_lines(
+        evidence.get("additional_theory", {}).get("melodic_organization"),
+        channels,
+    ))
+
+    lines.extend(accompaniment_lines(
+        evidence.get("additional_theory", {}).get("accompaniment"), channels,
+    ))
+
+    lines.extend(scale_characteristics_lines(
+        evidence.get("additional_theory", {}).get("scale_characteristics")
+    ))
+
+    lines.extend(expressive_characteristics_lines(
+        evidence.get("additional_theory", {}).get("expressive_characteristics"), channels
+    ))
+
+    lines.extend(articulation_characteristics_lines(
+        evidence.get("additional_theory", {}).get("articulation_characteristics"), channels
+    ))
+
+    lines.extend(["", "## Chronological musical account", "",
+                  "The following subdivisions are reporting windows, not established formal sections.", ""])
 
     # Use wider report windows for extended movements.
     # Retained evidence remains at measure resolution.
@@ -1056,6 +1251,25 @@ def render_theory_report(evidence):
                     "(abridged): "
                     + "; ".join(descriptions)
                     + "."
+                )
+
+            profile = item.get("consonance")
+            if profile and profile["eligible_quarters"] > 0:
+                lines.append(
+                    "Conventional consonance/dissonance "
+                    "(bass-preserving pitch reduction; duration of "
+                    "sonorities with at least two pitch classes): "
+                    f"{profile['consonant_share']:.0%} consonant, "
+                    f"{profile['dissonant_share']:.0%} dissonant, "
+                    f"{profile['unknown_share']:.0%} unclassified. "
+                    "Interval-class relationships (may overlap): "
+                    f"{profile['semitone_class_share']:.0%} semitone, "
+                    f"{profile['whole_tone_class_share']:.0%} whole-tone, "
+                    f"{profile['tritone_class_share']:.0%} tritone. "
+                    "Longest continuous classified dissonant span "
+                    f"within this window: {profile['longest_dissonant_quarters']:.1f} "
+                    "quarter-note units. These are descriptive measures, "
+                    "not contextual tension or resolution judgments."
                 )
 
             lines.append(
