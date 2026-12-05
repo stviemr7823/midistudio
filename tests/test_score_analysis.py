@@ -60,6 +60,8 @@ class ScoreAnalysisTests(unittest.TestCase):
         self.assertEqual(channel.pitch_min, 60)
         self.assertEqual(channel.pitch_max, 64)
         self.assertEqual(channel.avg_velocity, 80.0)
+        self.assertEqual(channel.velocity_min, 80)
+        self.assertEqual(channel.velocity_max, 80)
         self.assertEqual(channel.program, 73)
 
         self.assertIsNotNone(channel.activity)
@@ -166,6 +168,107 @@ assert "music21" not in sys.modules
 
         self.assertEqual(doc.total_notes, 3)
         self.assertTrue(doc.brief_text)
+
+
+    def test_channel_velocity_extrema(self):
+        midi = mido.MidiFile(type=1, ticks_per_beat=480)
+
+        for channel, velocities in (
+            (2, [1, 64, 127]),
+            (6, [30, 60, 90]),
+        ):
+            track = midi.add_track()
+
+            for velocity in velocities:
+                track.append(mido.Message(
+                    "note_on",
+                    channel=channel,
+                    note=60,
+                    velocity=velocity,
+                    time=0,
+                ))
+                track.append(mido.Message(
+                    "note_on",
+                    channel=channel,
+                    note=60,
+                    velocity=0,
+                    time=480,
+                ))
+
+        midi.save(self.path)
+        doc = analyze_midi(self.path)
+
+        self.assertEqual(set(doc.channels), {2, 6})
+        self.assertEqual(doc.total_notes, 6)
+
+        first = doc.channels[2]
+        second = doc.channels[6]
+
+        self.assertEqual(first.velocity_min, 1)
+        self.assertEqual(first.velocity_max, 127)
+        self.assertEqual(first.avg_velocity, 64.0)
+
+        self.assertEqual(second.velocity_min, 30)
+        self.assertEqual(second.velocity_max, 90)
+        self.assertEqual(second.avg_velocity, 60.0)
+
+        self.assertEqual(doc.dynamic_range["min"], 1)
+        self.assertEqual(doc.dynamic_range["max"], 127)
+        self.assertEqual(doc.dynamic_range["range"], 126)
+        self.assertEqual(doc.dynamic_range["avg"], 62.0)
+
+    def test_velocity_and_polyphony_independence(self):
+        midi = mido.MidiFile(type=0, ticks_per_beat=480)
+        track = midi.add_track()
+
+        for pitch, velocity in (
+            (60, 40),
+            (64, 80),
+            (67, 120),
+        ):
+            track.append(mido.Message(
+                "note_on",
+                channel=3,
+                note=pitch,
+                velocity=velocity,
+                time=0,
+            ))
+
+        for index, pitch in enumerate((60, 64, 67)):
+            track.append(mido.Message(
+                "note_off",
+                channel=3,
+                note=pitch,
+                velocity=127,
+                time=480 if index == 0 else 0,
+            ))
+
+        midi.save(self.path)
+        doc = analyze_midi(self.path)
+        channel = doc.channels[3]
+
+        self.assertEqual(doc.total_notes, 3)
+        self.assertEqual(channel.velocity_min, 40)
+        self.assertEqual(channel.velocity_max, 120)
+        self.assertEqual(channel.avg_velocity, 80.0)
+
+        self.assertEqual(channel.activity.peak_polyphony, 3)
+        self.assertEqual(channel.activity.mean_polyphony, 3.0)
+
+        self.assertEqual(doc.activity.peak_polyphony, 3)
+        self.assertEqual(doc.activity.mean_polyphony, 3.0)
+
+    def test_empty_document_velocity_statistics(self):
+        midi = mido.MidiFile(type=0)
+        midi.add_track()
+        midi.save(self.path)
+
+        doc = analyze_midi(self.path)
+
+        self.assertEqual(doc.total_notes, 0)
+        self.assertEqual(doc.channels, {})
+        self.assertEqual(doc.dynamic_range, {})
+        self.assertEqual(doc.activity.peak_polyphony, 0)
 
 
 if __name__ == "__main__":

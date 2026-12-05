@@ -83,7 +83,12 @@ class PanelPresentationTests(unittest.TestCase):
 
         self.assertEqual(row.name_lbl.text(), "Concert Violin")
         self.assertIn("1,245 notes", row.name_lbl.toolTip())
-        self.assertFalse(row.name_lbl.wordWrap())
+        from PySide6.QtWidgets import QPushButton
+
+        self.assertIsInstance(row.name_lbl, QPushButton)
+        self.assertIsNotNone(row.patch_menu)
+        self.assertIsNone(row.name_lbl.menu())
+        self.assertTrue(row.name_lbl.isEnabled())
         self.assertTrue(row.isEnabled())
 
         row.mute_btn.setChecked(True)

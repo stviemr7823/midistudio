@@ -111,7 +111,64 @@ class TransportPresentationTests(unittest.TestCase):
         control.setCurrentText("Free Camera")
 
         self.assertEqual(modes, ["Free Camera"])
-        self.assertEqual(tabs.tab_bar.count(), 3)
+        self.assertEqual(tabs.tab_bar.count(), 2)
+        self.assertEqual(tabs.stack.count(), 3)
+
+    def test_contextual_viewport_modes(self):
+        tabs = TabbedViewport3D(QWidget())
+        self.addCleanup(tabs.close)
+
+        camera = self.bar.cam_combo
+        tabs.install_camera_control(camera)
+
+        camera.setCurrentText("Free Camera")
+
+        modes = []
+        tabs.view_mode_changed.connect(modes.append)
+
+        self.assertEqual(tabs.tab_bar.count(), 2)
+        self.assertEqual(tabs.tab_bar.tabText(0), "Velocity")
+        self.assertEqual(tabs.tab_bar.tabText(1), "Pitch")
+        self.assertEqual(tabs.stack.count(), 3)
+
+        self.assertEqual(tabs.stack.currentIndex(), 0)
+        self.assertFalse(camera.isHidden())
+        self.assertTrue(tabs.pitch_mode_combo.isHidden())
+
+        tabs.tab_bar.setCurrentIndex(1)
+
+        self.assertEqual(tabs.stack.currentIndex(), 1)
+        self.assertTrue(camera.isHidden())
+        self.assertFalse(tabs.pitch_mode_combo.isHidden())
+        self.assertEqual(modes[-1], "pitch_contour")
+
+        tabs.pitch_mode_combo.setCurrentIndex(1)
+
+        self.assertEqual(tabs.stack.currentIndex(), 2)
+        self.assertEqual(modes[-1], "melodic_runs")
+
+        tabs.tab_bar.setCurrentIndex(0)
+
+        self.assertEqual(tabs.stack.currentIndex(), 0)
+        self.assertFalse(camera.isHidden())
+        self.assertTrue(tabs.pitch_mode_combo.isHidden())
+        self.assertEqual(camera.currentText(), "Free Camera")
+        self.assertEqual(modes[-1], "velocity_bars")
+
+        tabs.tab_bar.setCurrentIndex(1)
+
+        self.assertEqual(tabs.stack.currentIndex(), 2)
+        self.assertEqual(tabs.pitch_mode_combo.currentIndex(), 1)
+
+        tabs.set_view_mode("pitch_contour")
+        self.assertEqual(tabs.stack.currentIndex(), 1)
+
+        tabs.set_view_mode("Melodic Runs")
+        self.assertEqual(tabs.stack.currentIndex(), 2)
+
+        tabs.set_view_mode("Velocity")
+        self.assertEqual(tabs.stack.currentIndex(), 0)
+
 
 
 if __name__ == "__main__":

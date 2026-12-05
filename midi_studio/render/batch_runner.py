@@ -15,6 +15,7 @@ from midi_studio.models import RenderOptions, SynthConfig
 from midi_studio.engine.acoustic_checks import run_acoustic_checks
 from midi_studio.engine.diagnostics import Diagnostic
 from midi_studio.audio.dry_wav_cache import DryWavCache
+from midi_studio.audio.polyphony import capacity_config, file_capacity_config
 from midi_studio.audio.wav_io import read_wav_float64
 from midi_studio.models import MidiDocument, RenderOptions, SynthConfig
 from midi_studio.platform_env import find_fluidsynth_cli, find_mp3_encoder
@@ -81,6 +82,7 @@ class BatchRenderRunner(QObject):
         self._fs_bin: str = "fluidsynth"
         self.dry_wav_cache: Optional[DryWavCache] = None
         self._active_doc: Optional[MidiDocument] = None
+        self.active_source_path: Optional[Path] = None
 
     @property
     def is_running(self) -> bool:
@@ -97,11 +99,12 @@ class BatchRenderRunner(QObject):
         synth: SynthConfig,
         opts: RenderOptions,
         interp_file: Optional[str] = None,
+        default_output_dir: Optional[str] = None,
     ) -> tuple[list[str], str, str]:
         """Return (fluidsynth_args, final_output_path, render_target_path)."""
         is_mp3 = opts.file_type == "mp3"
         ext = "mp3" if is_mp3 else FILE_TYPES[opts.file_type]
-        out_dir = opts.out_dir.strip() or str(Path(midi_path).parent)
+        out_dir = opts.out_dir.strip() or default_output_dir or str(Path(midi_path).parent)
         final = str(Path(out_dir) / f"{Path(midi_path).stem}{opts.suffix.strip()}.{ext}")
         render = final
 
@@ -186,6 +189,19 @@ class BatchRenderRunner(QObject):
         q = ["-V", str(val)] if mode == "vbr" else ["-b", str(val)]
         return encoder_path, ["--silent", *q, src_wav, dst_mp3]
 
+    def _default_output_dir(self, midi_path: str) -> Optional[str]:
+        if self._active_doc is not None and self.active_source_path is not None:
+            if Path(midi_path).resolve() == Path(self._active_doc.filepath).resolve():
+                return str(self.active_source_path.parent)
+        return None
+
+    def _capacity_config(self, midi_path, synth):
+        doc = self._active_doc
+        if (doc is not None and doc.activity is not None
+                and Path(midi_path).resolve() == Path(doc.filepath).resolve()):
+            return capacity_config(synth, doc.activity)
+        return file_capacity_config(synth, midi_path)
+
     def preview_command(
         self,
         midi_path: str,
@@ -193,7 +209,14 @@ class BatchRenderRunner(QObject):
         opts: RenderOptions,
     ) -> list[str]:
         """Return formatted shell command lines for the first MIDI file."""
-        args, final, render = self.build_args(midi_path, synth, opts, interp_file=None)
+        try:
+            effective = self._capacity_config(midi_path, synth)
+        except Exception as exc:
+            return [f"Cannot inspect MIDI for rendering: {exc}"]
+        args, final, render = self.build_args(
+            midi_path, effective, opts, interp_file=None,
+            default_output_dir=self._default_output_dir(midi_path),
+        )
         lines = ["$ fluidsynth " + shlex.join(args)]
         if render != final:
             prog, cargs = self.build_mp3_command(render, final, opts.mp3_quality_label)
@@ -223,13 +246,24 @@ class BatchRenderRunner(QObject):
         if opts.out_dir.strip():
             os.makedirs(opts.out_dir.strip(), exist_ok=True)
 
+        try:
+            capacities = [self._capacity_config(m, synth) for m in midi_paths]
+        except Exception as exc:
+            self.log_line.emit(f"Cannot inspect MIDI for rendering: {exc}")
+            return False
+
         interp_file = self._make_interp_file(opts.interp_label)
         self._active_options = opts
         self._fs_bin = fs_bin
         self._queue = [
-            _QueuedJob(m, *self.build_args(m, synth, opts, interp_file))
-            for m in midi_paths
+            _QueuedJob(m, *self.build_args(
+                m, effective, opts, interp_file,
+                default_output_dir=self._default_output_dir(m),
+            ))
+            for m, effective in zip(midi_paths, capacities)
         ]
+        for m, effective in zip(midi_paths, capacities):
+            self.log_line.emit(f"{Path(m).name}: render voice capacity {effective.polyphony}")
         self._total = len(self._queue)
         self._completed = 0
         self.progress_changed.emit(0, self._total)
@@ -240,9 +274,14 @@ class BatchRenderRunner(QObject):
     def cancel(self) -> None:
         self._queue.clear()
         if self._proc:
-            proc, self._proc = self._proc, None
+            proc = self._proc
+            self._proc = None
             proc.kill()
-            proc.waitForFinished(1000)
+            if not proc.waitForFinished(1000):
+                if proc.state() != QProcess.ProcessState.NotRunning:
+                    self._proc = proc
+                    self.log_line.emit("Cancellation pending; wait for the render process to stop.")
+                    return
         if self._cur_temp and os.path.exists(self._cur_temp):
             try:
                 os.unlink(self._cur_temp)
@@ -366,7 +405,10 @@ class BatchRenderRunner(QObject):
         if not wav_path.is_file():
             return
         samples, sr = read_wav_float64(wav_path)
-        diags = run_acoustic_checks(samples, sr, doc=self._active_doc)
+        doc = self._active_doc
+        if doc is not None and Path(midi_path).resolve() != Path(doc.filepath).resolve():
+            doc = None
+        diags = run_acoustic_checks(samples, sr, doc=doc)
         self.acoustic_ready.emit(midi_path, diags)
 
     def _finish(self, msg: str) -> None:

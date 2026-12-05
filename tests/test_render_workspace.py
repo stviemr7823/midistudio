@@ -16,6 +16,7 @@ class RenderWorkspaceTests(unittest.TestCase):
 
     def setUp(self):
         self.window = Mock()
+        self.window._load_thread = None
         self.window.tabs = QTabWidget()
         self.addCleanup(self.window.tabs.close)
         self.window.render_dialog = QDialog()
@@ -36,6 +37,15 @@ class RenderWorkspaceTests(unittest.TestCase):
         self.assertTrue(self.window.render_dialog.isVisible())
         self.assertIs(self.window.tabs.currentWidget(), self.overview)
         self.window.batch_runner.start_batch.assert_called_once_with(*self.validated)
+
+    def test_preparing_document_prevents_rendering(self):
+        self.window._load_thread = object()
+
+        MainWindow._start_render(self.window)
+
+        self.window._validate_render_inputs.assert_not_called()
+        self.window.show_render_dialog.assert_not_called()
+        self.window.batch_runner.start_batch.assert_not_called()
 
     def test_command_preview_opens_log(self):
         self.window.render_dialog.show()

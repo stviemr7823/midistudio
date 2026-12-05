@@ -1,6 +1,7 @@
 """Minimal presentation of persistent musical analysis."""
 
 from pathlib import Path
+from dataclasses import dataclass
 
 from PySide6.QtCore import QIODevice, QSaveFile, QStandardPaths, QThread, Signal
 from PySide6.QtGui import QTextDocument, QTextCursor, QTextCharFormat
@@ -45,7 +46,7 @@ def default_database():
     return Path(location) / "musical-evidence.sqlite3"
 
 
-def load_analysis_context(path, database, *, include_products=False):
+def load_analysis_context(path, database, *, include_products=False, include_evidence=False):
     """Read the current report; optionally derive both products from its snapshot."""
 
     store = EvidenceStore(database)
@@ -99,7 +100,26 @@ def load_analysis_context(path, database, *, include_products=False):
     except Exception:
         structured = None
         warnings.append("JSON export unavailable.")
-    return text, reused, summary, structured, " ".join(warnings)
+    products = (text, reused, summary, structured, " ".join(warnings))
+    return (*products, evidence) if include_evidence else products
+
+
+@dataclass(frozen=True)
+class PreparedAnalysis:
+    products: tuple
+    evidence: dict
+
+
+def prepare_analysis(path, database=None):
+    """Prepare deterministic evidence only; never request an LM review."""
+    if database is None:
+        database = default_database()
+    result = load_analysis_context(
+        path, database, include_products=True, include_evidence=True,
+    )
+    if len(result) != 6 or not isinstance(result[-1], dict):
+        raise RuntimeError("Structured musical evidence unavailable")
+    return PreparedAnalysis(result[:5], result[-1])
 
 
 class _ContextWorker(QThread):
@@ -107,11 +127,12 @@ class _ContextWorker(QThread):
 
     products_ready = Signal()
 
-    def __init__(self, path, database, parent=None):
+    def __init__(self, path, database, parent=None, *, prepared=None):
         super().__init__(parent)
 
         self.path = Path(path)
         self.database = Path(database)
+        self.prepared = prepared
 
         self.result = None
         self.error = None
@@ -123,10 +144,11 @@ class _ContextWorker(QThread):
 
     def run(self):
         try:
-            products = load_analysis_context(
-                self.path,
-                self.database,
-                include_products=True,
+            products = (
+                self.prepared.products if self.prepared is not None
+                else load_analysis_context(
+                    self.path, self.database, include_products=True,
+                )
             )
             if len(products) == 2:
                 report, reused = products
@@ -200,6 +222,7 @@ class AnalysisContextDialog(QDialog):
         parent=None,
         *,
         database=None,
+        prepared=None,
     ):
         super().__init__(parent)
 
@@ -281,6 +304,7 @@ class AnalysisContextDialog(QDialog):
             self.path,
             self.database,
             self,
+            prepared=prepared,
         )
 
         self.worker.products_ready.connect(self._analysis_ready)

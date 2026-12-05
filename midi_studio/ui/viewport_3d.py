@@ -233,13 +233,31 @@ def _velocity_color(vel: float) -> tuple[float, float, float]:
 
 # ── Viewport Widget ──────────────────────────────────────────────────────────
 
+def _channel_layout(
+    channels, spacing: float
+) -> tuple[dict[int, float], float]:
+    """Center occupied MIDI channels without changing their identities."""
+    occupied = sorted({
+        int(ch) for ch in channels
+        if 0 <= int(ch) < 16
+    })
+    midpoint = (len(occupied) - 1) * 0.5
+    positions = {
+        ch: (index - midpoint) * spacing
+        for index, ch in enumerate(occupied)
+    }
+    # Preserve perpendicular grid markers for solo and empty documents.
+    half_extent = max(0.5, midpoint) * spacing
+    return positions, half_extent
+
+
 class SequenceViewport3D(QOpenGLWidget):
     """3D sliding-window MIDI graph rendered with OpenGL 3.3 Core instancing."""
 
     WINDOW_BACK_SEC = 2.0
     WINDOW_AHEAD_SEC = 10.0
     TIME_SCALE = 1.6          # world units per second along X
-    LANE_SPACING = 0.95       # world units between 16 channels along Z
+    LANE_SPACING = 0.95       # world units between occupied channels along Z
     MAX_BAR_HEIGHT = 3.2      # world units for velocity 127
 
     def __init__(self, parent=None) -> None:
@@ -247,6 +265,9 @@ class SequenceViewport3D(QOpenGLWidget):
         self.setMinimumSize(480, 260)
 
         self._doc: Optional[MidiDocument] = None
+        self._channel_positions, self._channel_half_extent = (
+            _channel_layout((), self.LANE_SPACING)
+        )
         self._measure_geometry = build_measure_geometry(None)
         self._start_secs: np.ndarray = np.zeros(0, dtype=np.float64)
         self._playhead_sec: float = 0.0
@@ -260,7 +281,7 @@ class SequenceViewport3D(QOpenGLWidget):
         self._camera_mode: str = "Top-Down Orbit"
         self._yaw_deg: float = -12.0
         self._pitch_deg: float = 66.0
-        self._distance: float = 21.0
+        self._distance: float = 15.0
         self._last_mouse: Optional[QPointF] = None
 
         # OpenGL handles
@@ -284,6 +305,14 @@ class SequenceViewport3D(QOpenGLWidget):
 
     def set_document(self, doc: Optional[MidiDocument]) -> None:
         self._doc = doc
+        channels = (
+            doc.notes["channel"]
+            if doc is not None and len(doc.notes)
+            else ()
+        )
+        self._channel_positions, self._channel_half_extent = (
+            _channel_layout(channels, self.LANE_SPACING)
+        )
         self._measure_geometry = build_measure_geometry(doc)
         self._start_secs = doc.notes["start_sec"] if doc is not None and len(doc.notes) else np.zeros(0, dtype=np.float64)
         self._playhead_sec = 0.0
@@ -462,12 +491,47 @@ class SequenceViewport3D(QOpenGLWidget):
 
     # ── Rendering helpers ─────────────────────────────────────────────────────
 
+    def _active_measure_interval(self):
+        """Return the current measure's absolute time interval."""
+        geometry = self._measure_geometry
+
+        if len(geometry.starts) == 0:
+            return None
+
+        index = int(np.searchsorted(
+            geometry.starts,
+            self._playhead_sec,
+            side="right",
+        )) - 1
+
+        index = max(0, min(index, len(geometry.starts) - 1))
+
+        return (
+            float(geometry.starts[index]),
+            float(geometry.ends[index]),
+        )
+
+    def _camera_center_x(self) -> float:
+        """Keep the playback position at the camera's focal point."""
+        return 0.0
+
+    def _visible_time_bounds(self) -> tuple[float, float]:
+        """Retain the existing window and include the active measure."""
+        lower = self._playhead_sec - self.WINDOW_BACK_SEC
+        upper = self._playhead_sec + self.WINDOW_AHEAD_SEC
+
+        interval = self._active_measure_interval()
+
+        if interval is not None:
+            lower = min(lower, interval[0])
+            upper = max(upper, interval[1])
+
+        return lower, upper
+
     def _compute_vp_matrix(self, aspect: float) -> np.ndarray:
         yaw = math.radians(self._yaw_deg)
         pitch = math.radians(self._pitch_deg)
-        center_x = (
-            self.WINDOW_AHEAD_SEC - self.WINDOW_BACK_SEC
-        ) * self.TIME_SCALE * 0.5
+        center_x = self._camera_center_x()
 
         target = np.array(
             [center_x, 0.8, 0.0], dtype=np.float32
@@ -493,22 +557,22 @@ class SequenceViewport3D(QOpenGLWidget):
         return (proj @ view).astype(np.float32)
 
     def _draw_grid_and_playhead(self, vp: np.ndarray) -> None:
-        x_min = -self.WINDOW_BACK_SEC * self.TIME_SCALE
-        x_max = self.WINDOW_AHEAD_SEC * self.TIME_SCALE
-        z_half = 7.5 * self.LANE_SPACING
+        lower, upper = self._visible_time_bounds()
+        x_min = (lower - self._playhead_sec) * self.TIME_SCALE
+        x_max = (upper - self._playhead_sec) * self.TIME_SCALE
+        z_half = self._channel_half_extent
 
         verts: list[float] = []
 
-        # 16 channel lane lines
-        for ch in range(16):
-            z = (ch - 7.5) * self.LANE_SPACING
+        # Occupied channel lane lines
+        for ch, z in self._channel_positions.items():
             alpha = 0.22 if self._visible[ch] else 0.06
             col = (0.45, 0.45, 0.50, alpha)
             verts.extend([x_min, 0.0, z, *col, x_max, 0.0, z, *col])
 
         # Scrolling 1-second time markers
-        first_sec = math.floor(self._playhead_sec - self.WINDOW_BACK_SEC)
-        last_sec = math.ceil(self._playhead_sec + self.WINDOW_AHEAD_SEC)
+        first_sec = math.floor(lower)
+        last_sec = math.ceil(upper)
         for sec in range(max(0, first_sec), last_sec + 1):
             x = (sec - self._playhead_sec) * self.TIME_SCALE
             if x_min <= x <= x_max:
@@ -517,9 +581,6 @@ class SequenceViewport3D(QOpenGLWidget):
 
         # Red perpendicular bar markers at true measure boundaries.
         geometry = self._measure_geometry
-        lower = self._playhead_sec - self.WINDOW_BACK_SEC
-        upper = self._playhead_sec + self.WINDOW_AHEAD_SEC
-
         bar_col = (0.95, 0.18, 0.18, 0.65)
 
         for idx in geometry.marker_range(lower, upper):
@@ -563,7 +624,7 @@ class SequenceViewport3D(QOpenGLWidget):
             return cached
 
         text = str(bar_num)
-        font = QFont("Monospace", 18, QFont.Weight.Bold)
+        font = QFont("Monospace", 24, QFont.Weight.Bold)
         metrics = QFontMetrics(font)
         pad = 6
         w = max(16, metrics.horizontalAdvance(text) + pad * 2)
@@ -588,7 +649,7 @@ class SequenceViewport3D(QOpenGLWidget):
         )
         glBindTexture(GL_TEXTURE_2D, 0)
 
-        world_h = 0.55
+        world_h = 0.72
         world_w = world_h * (w / max(1, h))
         entry = (tex_id, world_w, world_h)
         self._label_tex_cache[bar_num] = entry
@@ -597,18 +658,18 @@ class SequenceViewport3D(QOpenGLWidget):
     def _draw_bar_labels(self, vp: np.ndarray) -> None:
         geometry = self._measure_geometry
 
-        lower = self._playhead_sec - self.WINDOW_BACK_SEC
-        upper = self._playhead_sec + self.WINDOW_AHEAD_SEC
+        lower, upper = self._visible_time_bounds()
 
         visible_labels = geometry.label_range(lower, upper)
 
         if not visible_labels:
             return
 
-        x_min = -self.WINDOW_BACK_SEC * self.TIME_SCALE
-        x_max = self.WINDOW_AHEAD_SEC * self.TIME_SCALE
-        z_half = 7.5 * self.LANE_SPACING
-        z_center = z_half + 0.55  # outside the front edge of the lane grid
+        lower, upper = self._visible_time_bounds()
+        x_min = (lower - self._playhead_sec) * self.TIME_SCALE
+        x_max = (upper - self._playhead_sec) * self.TIME_SCALE
+        z_half = self._channel_half_extent
+        z_center = z_half + 0.85  # outside the front edge of the lane grid
         y = 0.008
 
         glUseProgram(self._label_prog)
@@ -658,8 +719,9 @@ class SequenceViewport3D(QOpenGLWidget):
             return
 
         notes = self._doc.notes
-        t_min = self._playhead_sec - self.WINDOW_BACK_SEC - 4.0  # lookback for long held notes
-        t_max = self._playhead_sec + self.WINDOW_AHEAD_SEC
+        lower, upper = self._visible_time_bounds()
+        t_min = lower - 4.0  # lookback for long held notes
+        t_max = upper
 
         lo = int(np.searchsorted(self._start_secs, t_min, side="left"))
         hi = int(np.searchsorted(self._start_secs, t_max, side="right"))
@@ -678,7 +740,7 @@ class SequenceViewport3D(QOpenGLWidget):
             start_s = float(n["start_sec"])
             dur_s = float(n["duration_sec"])
             end_s = start_s + dur_s
-            if end_s < self._playhead_sec - self.WINDOW_BACK_SEC:
+            if end_s < lower:
                 continue
 
             vel = float(n["velocity"])
@@ -687,7 +749,7 @@ class SequenceViewport3D(QOpenGLWidget):
             x_start = (start_s - self._playhead_sec) * self.TIME_SCALE
             width = max(0.08, dur_s * self.TIME_SCALE)
             x_center = x_start + width * 0.5
-            z = (ch - 7.5) * self.LANE_SPACING
+            z = self._channel_positions[ch]
 
             height = max(0.08, (vel / 127.0) * self.MAX_BAR_HEIGHT)
             if silenced:

@@ -84,6 +84,8 @@ def analyze_source(
             pitch_min=min(pitches),
             pitch_max=max(pitches),
             avg_velocity=round(sum(vels) / len(vels), 1),
+            velocity_min=min(vels),
+            velocity_max=max(vels),
             avg_interval=round(sum(intervals) / len(intervals), 2) if intervals else 0.0,
             is_percussion=is_perc,
             activity=channel_activity[ch],

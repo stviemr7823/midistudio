@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QHBoxLayout,
     QLabel,
     QStackedWidget,
@@ -36,6 +37,7 @@ class TabbedViewport3D(QWidget):
 
         self.stack = QStackedWidget(self)
         self._views = []
+        self._camera_control = None
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -56,17 +58,48 @@ class TabbedViewport3D(QWidget):
             "pitch_contour", "Pitch",
             PitchViewport()
         )
-        self._add_view(
-            "melodic_runs", "Melodic Runs",
-            MelodicViewport()
+        melodic_view = MelodicViewport()
+        self.stack.addWidget(melodic_view)
+        self._views.append(melodic_view)
+
+        self.pitch_mode_combo = QComboBox(self)
+        self.pitch_mode_combo.addItem(
+            "Pitch", "pitch_contour"
+        )
+        self.pitch_mode_combo.addItem(
+            "Melodic Runs", "melodic_runs"
+        )
+        self.pitch_mode_combo.setToolTip(
+            "Pitch visualization mode"
+        )
+        self.header_layout.addWidget(self.pitch_mode_combo)
+
+        self.pitch_mode_combo.currentIndexChanged.connect(
+            self._on_pitch_mode_changed
         )
 
         self.tab_bar.currentChanged.connect(self._on_tab_changed)
         self._on_tab_changed(0)
 
     def install_camera_control(self, control):
+        self._camera_control = control
         self.header_layout.addWidget(control)
         control.setToolTip("Velocity view camera mode")
+        self._update_header_controls()
+
+    def _update_header_controls(self):
+        velocity_selected = self.tab_bar.currentIndex() == 0
+
+        if self._camera_control is not None:
+            self._camera_control.setVisible(velocity_selected)
+
+        self.pitch_mode_combo.setVisible(
+            not velocity_selected
+        )
+
+    def _on_pitch_mode_changed(self, index):
+        if self.tab_bar.currentIndex() == 1:
+            self._on_tab_changed(1)
 
     def _placeholder(self, name):
         label = QLabel(f"{name}\nUnder development")
@@ -80,20 +113,32 @@ class TabbedViewport3D(QWidget):
         self._views.append(widget)
 
     def _on_tab_changed(self, index):
-        if not 0 <= index < len(self._views):
+        if not 0 <= index < self.tab_bar.count():
             return
-        self.stack.setCurrentIndex(index)
-        self.view_mode_changed.emit(
-            self.tab_bar.tabData(index)
-        )
+
+        if index == 0:
+            stack_index = 0
+            mode_id = "velocity_bars"
+        else:
+            stack_index = 1 + self.pitch_mode_combo.currentIndex()
+            mode_id = self.pitch_mode_combo.currentData()
+
+        self.stack.setCurrentIndex(stack_index)
+        self._update_header_controls()
+        self.view_mode_changed.emit(mode_id)
 
     def set_view_mode(self, mode_or_id):
-        for index in range(self.tab_bar.count()):
+        if mode_or_id in ("velocity_bars", "Velocity"):
+            self.tab_bar.setCurrentIndex(0)
+            return
+
+        for index in range(self.pitch_mode_combo.count()):
             if mode_or_id in (
-                self.tab_bar.tabData(index),
-                self.tab_bar.tabText(index),
+                self.pitch_mode_combo.itemData(index),
+                self.pitch_mode_combo.itemText(index),
             ):
-                self.tab_bar.setCurrentIndex(index)
+                self.pitch_mode_combo.setCurrentIndex(index)
+                self.tab_bar.setCurrentIndex(1)
                 return
 
     def _dispatch(self, method, *args, **kwargs):

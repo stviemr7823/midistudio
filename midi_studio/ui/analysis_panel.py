@@ -23,7 +23,12 @@ from PySide6.QtWidgets import (
 
 from midi_studio.engine.gm_spec import midi_note_name
 from midi_studio.models import MidiDocument
-from midi_studio.ui.brief_presentation import concise_sections
+from midi_studio.ui.brief_presentation import (
+    concise_sections,
+    key_description,
+    meter_description,
+    tempo_description,
+)
 
 
 def _format_duration(seconds: float) -> str:
@@ -115,6 +120,160 @@ class ScoreOverviewWidget(QFrame):
         self.density_val.setText(f"{doc.note_density:.1f} n/bar")
 
 
+def _overview_table(rows):
+    """Present existing measurements without additional analysis."""
+    parts = [
+        '<table cellspacing="3" cellpadding="2">'
+    ]
+
+    for label, value in rows:
+        parts.append(
+            "<tr>"
+            f"<td>{escape(str(label))}</td>"
+            f"<td><b>{escape(str(value))}</b></td>"
+            "</tr>"
+        )
+
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def _measurement_html(doc):
+    """Composition-wide measurements already supplied by the reader."""
+    count = getattr(doc, "total_notes", None)
+    dynamics = getattr(doc, "dynamic_range", {}) or {}
+    activity = getattr(doc, "activity", None)
+
+    rows = [
+        ("Duration", _format_duration(doc.duration_seconds)),
+        ("Measures", f"{doc.duration_bars:,}"),
+        ("Tempo", tempo_description(doc)),
+        ("Meter", meter_description(doc)),
+        ("Key indications", key_description(doc)),
+        ("Active channels", len(doc.channels)),
+    ]
+
+    if count is not None:
+        rows.append(("Total notes", f"{count:,}"))
+
+    if dynamics and count != 0:
+        if "min" in dynamics and "max" in dynamics:
+            rows.append((
+                "Velocity range",
+                f"{dynamics['min']:g}–{dynamics['max']:g}",
+            ))
+
+        if "avg" in dynamics:
+            rows.append((
+                "Mean velocity",
+                f"{dynamics['avg']:g}",
+            ))
+
+    if activity is not None:
+        rows.extend([
+            ("Peak polyphony", activity.peak_polyphony),
+            (
+                "Mean active polyphony",
+                f"{activity.mean_polyphony:.1f}",
+            ),
+        ])
+
+    return _overview_table(rows)
+
+
+def _instrumentation_html(doc):
+    """Compact per-channel profile; preserve MIDI channel identity."""
+    occupied = [
+        (channel, summary)
+        for channel, summary in sorted(doc.channels.items())
+        if summary.note_count > 0
+    ]
+
+    if not occupied:
+        return "<p>No sounding MIDI channels.</p>"
+
+    parts = [
+        '<table cellspacing="4" cellpadding="2">',
+        "<tr>"
+        "<th>Ch.</th>"
+        "<th>Instrument</th>"
+        "<th>Notes</th>"
+        "<th>Pitch</th>"
+        "<th>Velocity</th>"
+        "<th>Peak poly.</th>"
+        "</tr>",
+    ]
+
+    for channel, summary in occupied:
+        low = getattr(summary, "velocity_min", 0)
+        high = getattr(summary, "velocity_max", 0)
+
+        velocity = (
+            f"{low}–{high}" if high > 0 else "—"
+        )
+
+        activity = getattr(summary, "activity", None)
+
+        polyphony = (
+            str(activity.peak_polyphony)
+            if activity is not None else "—"
+        )
+
+        pitch = (
+            "—" if summary.is_percussion else
+            f"{midi_note_name(summary.pitch_min)}"
+            f"–{midi_note_name(summary.pitch_max)}"
+        )
+
+        values = (
+            f"{channel + 1:02d}",
+            summary.display_name,
+            f"{summary.note_count:,}",
+            pitch,
+            velocity,
+            polyphony,
+        )
+
+        parts.append(
+            "<tr>"
+            + "".join(
+                f"<td>{escape(str(value))}</td>"
+                for value in values
+            )
+            + "</tr>"
+        )
+
+    parts.append("</table>")
+    return "".join(parts)
+
+
+def _overview_html(doc):
+    """Compose the musician-facing Overview from existing evidence."""
+    parts = [
+        f"<h2>{escape(doc.filepath.name)}</h2>",
+        "<h3>Overview</h3>",
+        _measurement_html(doc),
+        "<h3>Instrumentation</h3>",
+        _instrumentation_html(doc),
+    ]
+
+    for heading, content in concise_sections(doc):
+        if heading in ("Overview", "Instrumentation"):
+            continue
+
+        body = escape(content).replace("\\n", "<br>")
+        parts.append(
+            f"<h3>{escape(heading)}</h3><p>{body}</p>"
+        )
+
+    if getattr(doc, "prepared_analysis", None) is not None:
+        parts.append(
+            "<p><i>Deterministic analysis available.</i></p>"
+        )
+
+    return "".join(parts)
+
+
 class AnalysisPanel(QWidget):
     """Form & Brief tab: 16-bar form table alongside the symbolic musical brief."""
 
@@ -126,7 +285,7 @@ class AnalysisPanel(QWidget):
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         self.form_table = QTableWidget(0, 4)
-        self.form_table.setHorizontalHeaderLabels(["Bars", "Notes", "Avg Vel", "Pitch Range"])
+        self.form_table.setHorizontalHeaderLabels(["Measures", "Notes", "Avg. Velocity", "Pitch Range"])
         self.form_table.verticalHeader().setVisible(False)
         self.form_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.form_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -204,14 +363,4 @@ class AnalysisPanel(QWidget):
         self.brief_view.setFont(font)
         self.brief_view.document().setDefaultFont(font)
 
-        parts = [
-            f"<h2>{escape(doc.filepath.name)}</h2>"
-        ]
-
-        for heading, content in concise_sections(doc):
-            body = escape(content).replace("\\n", "<br>")
-            parts.append(
-                f"<h3>{escape(heading)}</h3><p>{body}</p>"
-            )
-
-        self.brief_view.setHtml("".join(parts))
+        self.brief_view.setHtml(_overview_html(doc))

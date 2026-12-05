@@ -60,23 +60,74 @@ class PlaybackSoundFontTests(unittest.TestCase):
         self.assertEqual(observed, [True])
 
     def test_failed_load_disables_playback(self):
+        from midi_studio.audio.models import SynthConfig
+
         w = SimpleNamespace(_sync_timer=Mock(), transport=Mock(),
             live_player=Mock(), render_tabs=Mock(), play_pause_act=Mock(),
-            stop_act=Mock(), playback_soundfont_bar=Mock())
+            stop_act=Mock(), playback_soundfont_bar=Mock(), log=Mock())
+
+        config = SynthConfig()
+        config.polyphony = 256
+
+        w.render_tabs.to_playback_config.return_value = config
         w.live_player.available = True
         w.live_player.load_midi.return_value = False
-        doc = SimpleNamespace(duration_seconds=10, filepath=Path("test.mid"))
+
+        doc = SimpleNamespace(
+            duration_seconds=10,
+            filepath=Path("test.mid"),
+            activity=SimpleNamespace(peak_polyphony=100),
+        )
+
         self.assertFalse(MainWindow._prepare_live_playback(w, doc))
+
+        w.live_player.load_midi.assert_called_once()
+
+        path_arg, effective_config = (
+            w.live_player.load_midi.call_args.args
+        )
+
+        self.assertEqual(path_arg, doc.filepath)
+        self.assertEqual(effective_config.polyphony, 400)
+        self.assertEqual(config.polyphony, 256)
+        self.assertIsNot(effective_config, config)
+
+        w.log.appendPlainText.assert_called_once_with(
+            "Playback voice capacity: 400"
+        )
         w.play_pause_act.setEnabled.assert_called_once_with(False)
         w.transport.set_enabled_state.assert_called_once_with(False)
         w.playback_soundfont_bar.set_status.assert_called_once_with("Playback load failed — see Log")
 
     def test_disabled_playback_does_not_start(self):
-        w = SimpleNamespace(active_doc=object(), live_player=Mock(), play_pause_act=Mock())
+        w = SimpleNamespace(
+            _load_thread=None,
+            active_doc=object(),
+            live_player=Mock(),
+            play_pause_act=Mock(),
+        )
         w.live_player.available = True
         w.play_pause_act.isEnabled.return_value = False
         MainWindow._toggle_play_pause(w)
         w.live_player.play.assert_not_called()
+
+
+    def test_preparing_document_prevents_playback(self):
+        w = SimpleNamespace(
+            _load_thread=object(),
+            active_doc=object(),
+            live_player=Mock(),
+            play_pause_act=Mock(),
+        )
+
+        w.live_player.available = True
+        w.play_pause_act.isEnabled.return_value = True
+
+        MainWindow._toggle_play_pause(w)
+
+        w.live_player.play.assert_not_called()
+        w.live_player.resume.assert_not_called()
+        w.live_player.pause.assert_not_called()
 
 
     def test_selector_has_fixed_vertical_policy(self):

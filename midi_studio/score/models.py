@@ -49,6 +49,8 @@ class ChannelSummary:
     is_percussion: bool = False
     activity: Optional[NoteActivity] = None
     melodic: Optional[MelodicMeasurement] = None
+    velocity_min: int = 0
+    velocity_max: int = 0
 
     @property
     def display_name(self) -> str:
@@ -77,3 +79,4 @@ class MidiDocument:
     errors: list[str] = field(default_factory=list)
     measure_map: Optional[MeasureMap] = None
     activity: Optional[NoteActivity] = None
+    prepared_analysis: Any = None

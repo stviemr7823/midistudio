@@ -37,6 +37,7 @@ class LiveFluidPlayer(QObject):
         self._player: Optional[ctypes.c_void_p] = None
 
         self._loaded_sfs: list[str] = []
+        self._allocated_polyphony = 0
         self._midi_path: Optional[Path] = None
         self._is_playing: bool = False
         self._is_paused: bool = False
@@ -57,6 +58,10 @@ class LiveFluidPlayer(QObject):
     @property
     def is_playing(self) -> bool:
         return self._is_playing
+
+    @property
+    def is_paused(self) -> bool:
+        return self._is_paused
 
     def _init_library(self) -> None:
         lib_path = find_libfluidsynth()
@@ -138,7 +143,8 @@ class LiveFluidPlayer(QObject):
             self.status_message.emit("libfluidsynth not found — live playback unavailable.")
             return False
 
-        if self._synth is not None and self._loaded_sfs == config.soundfonts:
+        if (self._synth is not None and self._loaded_sfs == config.soundfonts
+                and self._allocated_polyphony >= config.polyphony):
             self.apply_synth_config(config)
             return True
 
@@ -180,6 +186,7 @@ class LiveFluidPlayer(QObject):
         self._synth = synth
         self._driver = driver
         self._loaded_sfs = list(config.soundfonts)
+        self._allocated_polyphony = config.polyphony
         self.apply_synth_config(config)
         return True
 
@@ -411,6 +418,7 @@ class LiveFluidPlayer(QObject):
             lib.delete_fluid_settings(self._settings)
             self._settings = None
         self._loaded_sfs = []
+        self._allocated_polyphony = 0
         self._is_playing = False
         self._is_paused = False
 

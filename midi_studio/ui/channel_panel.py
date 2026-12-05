@@ -9,13 +9,14 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from midi_studio.engine.gm_spec import midi_note_name
+from midi_studio.engine.gm_spec import GM_FAMILIES, GM_INSTRUMENTS, midi_note_name
 from midi_studio.models import ChannelSummary, MidiDocument
 
 
@@ -30,6 +31,7 @@ def _toggle_button(text: str, tooltip: str, checked: bool = False) -> QPushButto
 
 class _ChannelRow(QFrame):
     toggled = Signal()
+    patch_requested = Signal(int, int)
 
     def __init__(self, channel: int) -> None:
         super().__init__()
@@ -50,10 +52,20 @@ class _ChannelRow(QFrame):
         )
         self.ch_lbl.setToolTip(f"MIDI channel {channel + 1}")
 
-        self.name_lbl = QLabel("—")
+        self.name_lbl = QPushButton("—")
         self.name_lbl.setMinimumWidth(80)
-        self.name_lbl.setWordWrap(False)
-        self.name_lbl.setTextFormat(Qt.TextFormat.PlainText)
+        self._has_summary = False
+        self._editing_enabled = False
+        self.patch_menu = QMenu(self.name_lbl)
+        for family, programs in GM_FAMILIES.items():
+            submenu = self.patch_menu.addMenu(family)
+            for program in programs:
+                action = submenu.addAction(GM_INSTRUMENTS[program])
+                action.setData(program)
+                action.triggered.connect(
+                    lambda _checked=False, p=program: self._request_patch(p)
+                )
+        self.name_lbl.setMenu(self.patch_menu)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(4, 1, 4, 1)
@@ -77,7 +89,38 @@ class _ChannelRow(QFrame):
 
         self.set_summary(None)
 
+    def _request_patch(self, program: int) -> None:
+        if self._editing_enabled and self._has_summary and self.channel != 9:
+            self.patch_requested.emit(self.channel, program)
+
+    def set_patch_editing_enabled(self, enabled: bool) -> None:
+        self._editing_enabled = bool(enabled)
+        editable = (
+            self._editing_enabled
+            and self._has_summary
+            and self.channel != 9
+        )
+
+        if not editable:
+            self.patch_menu.hide()
+
+        self.name_lbl.setMenu(
+            self.patch_menu if editable else None
+        )
+        self.name_lbl.setEnabled(self._has_summary)
+        self.name_lbl.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents,
+            not editable,
+        )
+        self.name_lbl.setFocusPolicy(
+            Qt.FocusPolicy.StrongFocus
+            if editable else Qt.FocusPolicy.NoFocus
+        )
+        self.name_lbl.setDown(False)
+
     def set_summary(self, summary: Optional[ChannelSummary]) -> None:
+        self._has_summary = summary is not None
+        self.set_patch_editing_enabled(self._editing_enabled)
         if summary is None:
             self.name_lbl.setText("—")
             self.name_lbl.setStyleSheet("color: #666666;")
@@ -113,6 +156,7 @@ class ChannelPanel(QScrollArea):
 
     # Emits (visible_mask[16], muted_mask[16], solo_mask[16])
     mix_state_changed = Signal(list, list, list)
+    patch_requested = Signal(int, int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -128,12 +172,17 @@ class ChannelPanel(QScrollArea):
         for ch in range(16):
             row = _ChannelRow(ch)
             row.toggled.connect(self._emit_state)
+            row.patch_requested.connect(self.patch_requested.emit)
             self._rows.append(row)
             lay.addWidget(row)
             row.hide()
 
         lay.addStretch()
         self.setWidget(container)
+
+    def set_patch_editing_enabled(self, enabled: bool) -> None:
+        for row in self._rows:
+            row.set_patch_editing_enabled(enabled)
 
     def set_document(self, doc: Optional[MidiDocument]) -> None:
         for ch, row in enumerate(self._rows):
