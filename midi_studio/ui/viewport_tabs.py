@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (
 from midi_studio.ui.viewport_3d import SequenceViewport3D
 from midi_studio.ui.viewport_pitch import PitchViewport
 from midi_studio.ui.viewport_melodic import MelodicViewport
+from midi_studio.ui.viewport_rhythm import RhythmViewport
+from midi_studio.ui.viewport_harmony import HarmonyViewport
 
 
 class TabbedViewport3D(QWidget):
@@ -61,6 +63,11 @@ class TabbedViewport3D(QWidget):
         melodic_view = MelodicViewport()
         self.stack.addWidget(melodic_view)
         self._views.append(melodic_view)
+        self.rhythm_view = RhythmViewport()
+        self._add_view("rhythm", "Rhythm", self.rhythm_view)
+
+        self.harmony_view = HarmonyViewport()
+        self._add_view("harmony", "Harmony", self.harmony_view)
 
         self.pitch_mode_combo = QComboBox(self)
         self.pitch_mode_combo.addItem(
@@ -69,6 +76,7 @@ class TabbedViewport3D(QWidget):
         self.pitch_mode_combo.addItem(
             "Melodic Runs", "melodic_runs"
         )
+        self.pitch_mode_combo.setCurrentIndex(1)
         self.pitch_mode_combo.setToolTip(
             "Pitch visualization mode"
         )
@@ -94,7 +102,7 @@ class TabbedViewport3D(QWidget):
             self._camera_control.setVisible(velocity_selected)
 
         self.pitch_mode_combo.setVisible(
-            not velocity_selected
+            self.tab_bar.currentIndex() == 1
         )
 
     def _on_pitch_mode_changed(self, index):
@@ -119,10 +127,17 @@ class TabbedViewport3D(QWidget):
         if index == 0:
             stack_index = 0
             mode_id = "velocity_bars"
-        else:
+        elif index == 1:
             stack_index = 1 + self.pitch_mode_combo.currentIndex()
             mode_id = self.pitch_mode_combo.currentData()
+        elif index == 2:
+            stack_index = self.stack.indexOf(self.rhythm_view)
+            mode_id = "rhythm"
+        else:
+            stack_index = self.stack.indexOf(self.harmony_view)
+            mode_id = "harmony"
 
+        self.harmony_view.set_active(mode_id == "harmony")
         self.stack.setCurrentIndex(stack_index)
         self._update_header_controls()
         self.view_mode_changed.emit(mode_id)
@@ -130,6 +145,14 @@ class TabbedViewport3D(QWidget):
     def set_view_mode(self, mode_or_id):
         if mode_or_id in ("velocity_bars", "Velocity"):
             self.tab_bar.setCurrentIndex(0)
+            return
+
+        if mode_or_id in ("rhythm", "Rhythm"):
+            self.tab_bar.setCurrentIndex(2)
+            return
+
+        if mode_or_id in ("harmony", "Harmony"):
+            self.tab_bar.setCurrentIndex(3)
             return
 
         for index in range(self.pitch_mode_combo.count()):
@@ -149,6 +172,9 @@ class TabbedViewport3D(QWidget):
 
     def set_document(self, doc):
         self._dispatch("set_document", doc)
+
+    def refresh_harmony_annotations(self):
+        self.harmony_view.refresh_annotations()
 
     def set_diagnostics(self, diagnostics):
         self._dispatch("set_diagnostics", diagnostics)

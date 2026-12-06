@@ -41,17 +41,25 @@ class AnalysisProductsUITests(unittest.TestCase):
             self.assertEqual(ctx.load_analysis_context("x.mid", "db", include_products=True),
                              ("Detail\n", True, None, None, "Structured evidence unavailable."))
 
-    def test_worker_uses_unchanged_detailed_lm_input(self):
-        worker = ctx._ContextWorker("x.mid", "db")
+    def test_worker_uses_only_compact_briefing(self):
+        from test_analysis_context import prepared_fixture
+        from midi_studio.engine.briefing_review import INSTRUCTIONS
+        worker = ctx._ContextWorker("x.mid", "db", prepared=prepared_fixture(
+            ("Detail sentinel", True, "General summary", "{}", "")))
         seen = []
         worker.products_ready.connect(lambda: seen.append(worker.summary_text))
-        with patch.object(ctx, "load_analysis_context", return_value=(
-                "Detail\n", True, "Summary\n", "{}", "")), \
+        with patch.object(ctx, "prepare_analysis") as prepare, \
              patch.object(ctx, "generate_review", return_value="**Review**\n") as generate:
             worker.run()
-        generate.assert_called_once_with("Detail\n")
-        self.assertEqual(seen, ["Summary\n"])
-        self.assertEqual(worker.review_text, "**Review**\n")
+        prepare.assert_not_called()
+        generate.assert_called_once()
+        payload = generate.call_args.args[0]
+        self.assertNotIn("Detail sentinel", payload)
+        self.assertEqual(json.loads(payload.split("\n\n", 1)[1]),
+                         worker.prepared.evidence["musical_preparation"]["briefing"])
+        self.assertEqual(generate.call_args.kwargs, {"instructions": INSTRUCTIONS})
+        self.assertEqual(seen, ["General summary"])
+        self.assertEqual(worker.review_text, "**Review**")
 
     def make_dialog(self):
         with patch.object(ctx._ContextWorker, "start"):

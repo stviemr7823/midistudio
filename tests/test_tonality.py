@@ -326,6 +326,46 @@ class TonalityTests(unittest.TestCase):
 
                     self.assertEqual(evidence, direct)
 
+    def test_distributed_weights_randomized_parity(self):
+        import random
+        from midi_studio.score.tonality import _vertical_measure_weights
+
+        rng = random.Random(704)
+        for _ in range(100):
+            total = rng.randrange(100, 1500)
+            mapping = build_measure_map(121, total, [
+                (0, 3, 8), (total // 2, 5, 16),
+            ])
+            rows = []
+            for _ in range(40):
+                start = rng.randrange(total)
+                rows.append((rng.randrange(16), rng.randrange(128),
+                             start, rng.randrange(1, total-start+1)))
+            notes = make_notes(rows)
+            verticals = reconstruct_verticals(notes, mapping)
+            expected = tuple(collect_evidence(
+                notes, verticals, start_tick=m.start_tick,
+                end_tick=m.end_tick,
+            ).weights for m in mapping.measures)
+            self.assertEqual(_vertical_measure_weights(
+                iter(verticals), mapping.measures), expected)
+
+    def test_distributed_windows_fractional_meter_parity(self):
+        mapping = build_measure_map(121, 1200, [(0, 3, 8), (401, 5, 16)])
+        notes = make_notes([(0, 60, 0, 1200), (1, 64, 100, 700),
+                            (9, 38, 50, 300), (2, 67, 401, 799)])
+        verticals = reconstruct_verticals(notes, mapping)
+        with patch("midi_studio.score.tonality.interpret_evidence",
+                   side_effect=lambda e: e):
+            for weighting in TonalWeighting:
+                windows = analyze_windows(notes, iter(verticals), mapping,
+                                          width=3, advance=2, weighting=weighting)
+                for w in windows:
+                    e = w.interpretation
+                    self.assertEqual(e, collect_evidence(
+                        notes, verticals, start_tick=e.start_tick,
+                        end_tick=e.end_tick, weighting=weighting))
+
     def test_short_score_window(self):
 
         notes, verticals, mapping = fixture([])

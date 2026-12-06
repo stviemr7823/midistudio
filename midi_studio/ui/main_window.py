@@ -34,6 +34,8 @@ from midi_studio.engine.sf_inspect import load_soundfont_stack
 from midi_studio.models import MidiDocument, SoundFontStack
 from midi_studio.midi.working_copy import WorkingMidi
 from midi_studio.midi.patch_edit import substitute_program
+from midi_studio.midi.metadata import read_metadata, update_metadata
+from midi_studio.ui.metadata_dialog import MetadataDialog
 from midi_studio.audio.polyphony import capacity_config
 from midi_studio.playback.live_player import LiveFluidPlayer
 from midi_studio.platform_env import find_fluidsynth_cli, find_mp3_encoder, install_hint
@@ -51,6 +53,7 @@ from midi_studio.ui.problems_panel import ProblemsPanel
 from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
 from midi_studio.ui.viewport_tabs import TabbedViewport3D
 from midi_studio.ui.analysis_context import AnalysisContextDialog, prepare_analysis
+from midi_studio.ui.analyzed_files import remember_analyzed_file
 
 
 ACTIVE_RENDER_ENTRY = "Active composition"
@@ -151,6 +154,22 @@ class MainWindow(QMainWindow):
         open_act.triggered.connect(self.open_midi_dialog)
         file_menu.addAction(open_act)
 
+        self.save_act = QAction("&Save", self)
+        self.save_act.setShortcut(QKeySequence.StandardKey.Save)
+        self.save_act.setEnabled(False)
+        self.save_act.triggered.connect(lambda: self._save_midi())
+        file_menu.addAction(self.save_act)
+        self.save_as_act = QAction("Save &As...", self)
+        self.save_as_act.setShortcut(QKeySequence.StandardKey.SaveAs)
+        self.save_as_act.setEnabled(False)
+        self.save_as_act.triggered.connect(lambda: self._save_midi_as())
+        file_menu.addAction(self.save_as_act)
+        self.revert_act = QAction("Revert to Saved...", self)
+        self.revert_act.setEnabled(False)
+        self.revert_act.triggered.connect(self._revert_midi)
+        file_menu.addAction(self.revert_act)
+        file_menu.addSeparator()
+
         add_sf_act = QAction("Add &SoundFont...", self)
         add_sf_act.triggered.connect(self._manage_playback_soundfonts)
         file_menu.addAction(add_sf_act)
@@ -169,7 +188,77 @@ class MainWindow(QMainWindow):
         quit_act.triggered.connect(self.close)
         file_menu.addAction(quit_act)
 
+        edit_menu = menu_bar.addMenu("&Edit")
+        self.edit_metadata_act = QAction("Edit &Metadata...", self)
+        self.edit_metadata_act.setEnabled(False)
+        self.edit_metadata_act.triggered.connect(self._edit_metadata)
+        edit_menu.addAction(self.edit_metadata_act)
+
         view_menu = menu_bar.addMenu("&View")
+        from midi_studio.ui.audio_effects import (AudioEffectsDialog, REVERB_PROFILES, INSERT_PROFILES,
+            load_config, save_config, merge_parts)
+        from midi_studio.playback.fluid_ladspa import discover
+        def effects_stopped():
+            if (self._load_thread is not None or self.live_player.is_playing
+                    or self.live_player.is_paused):
+                QMessageBox.information(self, "Audio Effects", "Stop playback before changing audio effects.")
+                return False
+            return True
+        def refresh_effects():
+            self.render_tabs.refresh_acoustic_summary()
+            if self.active_doc is not None:
+                self._stop_playback()
+                self._prepare_live_playback(self.active_doc)
+        def show_audio_effects():
+            if effects_stopped() and AudioEffectsDialog(self, settings=self.settings).exec() == QDialog.DialogCode.Accepted:
+                refresh_effects()
+        def apply_reverb_selection(engine=False):
+            try:
+                if not effects_stopped():
+                    return
+                current = load_config(self.settings)
+                if engine:
+                    key = self.render_tabs.reverb_engine.currentData()
+                    if key == current.reverb:
+                        return
+                    from midi_studio.playback.ladspa_config import EffectsConfig
+                    profile = next((v for v in REVERB_PROFILES.values() if v.reverb == key), EffectsConfig((), key))
+                else:
+                    name = self.render_tabs.acoustic_preset.currentData()
+                    if name is None:
+                        return
+                    profile = REVERB_PROFILES[name]
+                config = merge_parts(profile, current)
+                paths = discover()
+                missing = [k for k in (*config.chain, config.reverb) if k and not paths.get(k)]
+                if missing:
+                    raise ValueError("Missing plugin libraries: " + ", ".join(missing))
+                config.resolved(float(self.render_tabs.rate.currentText()))
+                save_config(self.settings, config)
+                refresh_effects()
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                QMessageBox.warning(self, "Audio Effects", str(exc))
+            finally:
+                self.render_tabs.refresh_acoustic_summary()
+        self.render_tabs.reverb_engine.activated.connect(lambda _i: apply_reverb_selection(True))
+        self.render_tabs.acoustic_preset.activated.connect(lambda _i: apply_reverb_selection())
+        def show_effect_section(domain):
+            if effects_stopped() and AudioEffectsDialog(self, settings=self.settings, domain=domain,
+                    sample_rate=float(self.render_tabs.rate.currentText())).exec() == QDialog.DialogCode.Accepted:
+                refresh_effects()
+        self.render_tabs.acoustic_configure.clicked.connect(lambda: show_effect_section("insert"))
+        self.render_tabs.alternative_configure.clicked.connect(lambda: show_effect_section("reverb"))
+        view_menu.addAction("Audio Effects…", show_audio_effects)
+        from midi_studio.ui.fluid_diagnostics import FluidDiagnosticsDialog
+        def show_fluid_diagnostics():
+            dialog = getattr(self, "_fluid_diagnostics_dialog", None)
+            if dialog is None:
+                dialog = FluidDiagnosticsDialog(self.live_player, self)
+                self._fluid_diagnostics_dialog = dialog
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
+        view_menu.addAction("FluidSynth Diagnostics…", show_fluid_diagnostics)
         view_menu.addAction("Reset Layout (Phase 4)").setEnabled(False)
 
         playback_menu = menu_bar.addMenu("&Playback")
@@ -187,7 +276,7 @@ class MainWindow(QMainWindow):
         analysis_menu = menu_bar.addMenu("&Analysis")
 
         self.analyze_composition_act = QAction(
-            "Analyze Composition...", self
+            "Musical Review...", self
         )
 
         self.analyze_composition_act.setEnabled(False)
@@ -199,6 +288,15 @@ class MainWindow(QMainWindow):
         analysis_menu.addAction(
             self.analyze_composition_act
         )
+
+        self.summary_act = analysis_menu.addAction("Summary…", lambda: self.show_analysis_context("summary"))
+        self.detail_act = analysis_menu.addAction("Detailed Report…", lambda: self.show_analysis_context("detail"))
+        analysis_menu.addSeparator()
+        self.rerun_act = analysis_menu.addAction("Re-run Analysis…", self._rerun_analysis)
+        analysis_menu.aboutToShow.connect(self._update_analysis_menu)
+        self.summary_act.setEnabled(False)
+        self.detail_act.setEnabled(False)
+        self.rerun_act.setEnabled(False)
 
         help_menu = menu_bar.addMenu("&Help")
         about_act = QAction("&About MIDI Studio", self)
@@ -537,6 +635,7 @@ class MainWindow(QMainWindow):
         self._pending_working_midi = None
 
         self.active_doc = doc
+        doc.display_path = pending.source_path
         self.active_midi_path = pending.working_path
         self.batch_runner.active_source_path = pending.source_path
         self._acoustic_diagnostics = []
@@ -560,6 +659,11 @@ class MainWindow(QMainWindow):
         self.viewport_tabs.set_document(doc)
         self._refresh_diagnostics()
         self._remember_midi(pending.source_path)
+        if doc.prepared_analysis is not None:
+            try:
+                remember_analyzed_file(self.settings, pending.source_path)
+            except Exception as exc:
+                self.log.appendPlainText(f"Could not retain analyzed-file history: {exc}")
 
         if previous is not None:
             previous.close()
@@ -637,7 +741,14 @@ class MainWindow(QMainWindow):
 
         config = capacity_config(self.render_tabs.to_playback_config(), doc.activity)
         self.log.appendPlainText(f"Playback voice capacity: {config.polyphony}")
-        ok = self.live_player.load_midi(doc.filepath, config)
+        from midi_studio.ui.audio_effects import load_config
+        try:
+            effects = load_config(self.settings)
+        except (ValueError, TypeError, KeyError) as exc:
+            self.log.appendPlainText(f"Invalid Audio Effects configuration: {exc}. Restore standard synthesis in Audio Effects.")
+            ok = False
+        else:
+            ok = self.live_player.load_midi(doc.filepath, config, effects)
         self.transport.set_enabled_state(ok)
         self.play_pause_act.setEnabled(ok)
         self.stop_act.setEnabled(ok)
@@ -659,16 +770,213 @@ class MainWindow(QMainWindow):
 
     def _update_patch_controls(self) -> None:
         self.channel_panel.set_patch_editing_enabled(self._patch_allowed())
+        self.edit_metadata_act.setEnabled(self._metadata_allowed())
+        self.save_act.setEnabled(self._patch_allowed())
+        self.save_as_act.setEnabled(self._patch_allowed())
+        self.revert_act.setEnabled(self._patch_allowed())
+
+    def _metadata_allowed(self) -> bool:
+        return (self._patch_allowed()
+                and self.active_doc.raw_midi.type in (0, 1)
+                and bool(self.active_doc.raw_midi.tracks))
+
+    def _edit_metadata(self) -> None:
+        if not self._metadata_allowed():
+            return
+        owner = self._working_midi
+        revision = owner.revision
+        dialog = MetadataDialog(read_metadata(self.active_doc.raw_midi), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if (not self._metadata_allowed() or self._working_midi is not owner
+                or owner.revision != revision):
+            return
+        self._apply_metadata(dialog.changes())
+
+    def _apply_metadata(self, changes) -> None:
+        if not self._metadata_allowed():
+            return
+        owner = self._working_midi
+        current = read_metadata(self.active_doc.raw_midi)
+        if not changes or all(getattr(current, key, None) == value
+                              for key, value in changes.items()):
+            return
+        tick = self.live_player.current_tick()
+        candidate_doc = None
+
+        def validate(candidate):
+            nonlocal candidate_doc
+            candidate_doc = analyze_midi(candidate, sf_stack=self.sf_stack)
+            actual = read_metadata(candidate_doc.raw_midi)
+            for key, value in changes.items():
+                if getattr(actual, key) != value:
+                    raise ValueError(f"Metadata read-back mismatch: {key}")
+            candidate_doc.filepath = owner.working_path
+            candidate_doc.display_path = owner.source_path
+            candidate_doc.prepared_analysis = None
+            candidate_doc.brief_text = to_brief(candidate_doc)
+
+        try:
+            changed = owner.edit(lambda midi: update_metadata(midi, changes),
+                                 validate=validate)
+        except Exception as exc:
+            QMessageBox.warning(self, "Metadata change", str(exc))
+            return
+        if not changed:
+            return
+        self.active_doc = doc = candidate_doc
+        self.analysis_panel.set_document(doc)
+        self.tabs.setCurrentWidget(self.analysis_panel)
+        self.log.appendPlainText(
+            "Metadata updated: " + ", ".join(sorted(changes))
+            + f" (working revision {owner.revision})"
+        )
+        self.batch_runner.set_active_document(doc)
+        self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}" +
+                            (" *" if owner.dirty else ""))
+        if not self._prepare_live_playback(doc):
+            apply_soundfont_stack(doc, SoundFontStack())
+            doc.brief_text = to_brief(doc)
+        self.viewport_tabs.set_document(doc)
+        self.channel_panel.set_document(doc)
+        self.analysis_panel.set_document(doc)
+        self._refresh_diagnostics()
+        sec = tick_to_seconds(tick, doc.tempo_map, doc.ticks_per_beat)
+        self._seek_playback(min(doc.duration_seconds, max(0.0, sec)))
+        self._update_patch_controls()
+
+    def _save_midi_as(self) -> bool:
+        if not self._patch_allowed():
+            return False
+        owner = self._working_midi
+        revision = owner.revision
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Save MIDI As", str(owner.source_path),
+            "MIDI (*.mid *.midi *.kar);;All files (*)",
+            options=QFileDialog.Option.DontConfirmOverwrite,
+        )
+        if not path or not self._patch_allowed():
+            return False
+        if self._working_midi is not owner or owner.revision != revision:
+            return False
+        target = Path(path)
+        if not target.suffix:
+            target = target.with_suffix(".mid")
+        return self._save_midi(target)
+
+    def _save_midi(self, destination=None) -> bool:
+        if not self._patch_allowed():
+            return False
+        owner = self._working_midi
+        try:
+            plan = owner.plan_save(destination)
+            if (plan.target == owner.source_path and not owner.dirty
+                    and not plan.externally_changed):
+                return True
+            if plan.requires_overwrite or plan.externally_changed:
+                warning = ("The destination has changed externally.\n\n"
+                           if plan.externally_changed else "")
+                action = ("Replace this file with the current composition?"
+                          if plan.requires_overwrite else
+                          "Recreate the missing file from the current composition?")
+                answer = QMessageBox.question(
+                    self, "Confirm file replacement",
+                    warning + str(plan.target) + "\n\n" + action,
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel,
+                )
+                if answer != QMessageBox.StandardButton.Yes:
+                    return False
+            if not self._patch_allowed() or self._working_midi is not owner:
+                return False
+            owner.save(plan, overwrite=plan.requires_overwrite)
+        except Exception as exc:
+            QMessageBox.warning(self, "Save MIDI", str(exc))
+            return False
+        doc = self.active_doc
+        doc.display_path = owner.source_path
+        doc.brief_text = to_brief(doc)
+        self.batch_runner.active_source_path = owner.source_path
+        self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}")
+        self.analysis_panel.set_document(doc)
+        self._remember_midi(owner.source_path)
+        self.log.appendPlainText(f"Saved MIDI: {owner.source_path}")
+        return True
+
+    def _revert_midi(self) -> bool:
+        if not self._patch_allowed():
+            return False
+        owner = self._working_midi
+        if not owner.dirty:
+            return True
+        revision = owner.revision
+        answer = QMessageBox.question(
+            self, "Revert to Saved",
+            "Discard unsaved changes and restore the last saved composition?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        if (answer != QMessageBox.StandardButton.Yes or not self._patch_allowed()
+                or self._working_midi is not owner or owner.revision != revision):
+            return False
+        tick = self.live_player.current_tick()
+        candidate_doc = None
+
+        def validate(candidate):
+            nonlocal candidate_doc
+            candidate_doc = analyze_midi(candidate, sf_stack=self.sf_stack)
+            candidate_doc.filepath = owner.working_path
+            candidate_doc.display_path = owner.source_path
+            candidate_doc.prepared_analysis = None
+            candidate_doc.brief_text = to_brief(candidate_doc)
+
+        try:
+            changed = owner.revert(validate=validate)
+        except Exception as exc:
+            QMessageBox.warning(self, "Revert to Saved", str(exc))
+            return False
+        if not changed:
+            return True
+
+        self.active_doc = doc = candidate_doc
+        self._acoustic_diagnostics = []
+        self.batch_runner.set_active_document(doc)
+        self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}" + (" *" if owner.dirty else ""))
+        if not self._prepare_live_playback(doc):
+            apply_soundfont_stack(doc, SoundFontStack())
+            doc.brief_text = to_brief(doc)
+        self.viewport_tabs.set_document(doc)
+        self.channel_panel.set_document(doc)
+        self.analysis_panel.set_document(doc)
+        self._refresh_diagnostics()
+        sec = tick_to_seconds(tick, doc.tempo_map, doc.ticks_per_beat)
+        self._seek_playback(min(doc.duration_seconds, max(0.0, sec)))
+        self._update_patch_controls()
+        self.log.appendPlainText(f"Restored saved MIDI: {owner.source_path}")
+        return True
 
     def _confirm_discard_edits(self) -> bool:
-        if self._working_midi is None or not self._working_midi.dirty:
+        owner = self._working_midi
+        if owner is None or not owner.dirty:
             return True
-        return QMessageBox.question(
+        revision = owner.revision
+        answer = QMessageBox.question(
             self, "Unsaved MIDI changes",
-            "Discard the unsaved changes to this composition?",
-            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            f"Save changes to {owner.source_path.name} before continuing?",
+            QMessageBox.StandardButton.Save | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
-        ) == QMessageBox.StandardButton.Discard
+        )
+        if self._working_midi is not owner or owner.revision != revision:
+            return False
+        if answer == QMessageBox.StandardButton.Discard:
+            return True
+        if answer != QMessageBox.StandardButton.Save:
+            return False
+        if self.live_player.is_playing or self.live_player.is_paused:
+            self._stop_playback()
+        return bool(self._save_midi() and self._working_midi is owner
+                    and not owner.dirty)
 
     @Slot(int, int)
     def _apply_patch(self, channel: int, program: int) -> None:
@@ -684,6 +992,7 @@ class MainWindow(QMainWindow):
             if candidate_doc.channels[channel].program != program:
                 raise ValueError("The MIDI reader did not recognize the selected program")
             candidate_doc.filepath = owner.working_path
+            candidate_doc.display_path = owner.source_path
             candidate_doc.brief_text = to_brief(candidate_doc)
 
         try:
@@ -818,11 +1127,58 @@ class MainWindow(QMainWindow):
 
     # ── Export & Queue ────────────────────────────────────────────────────────
 
-    def show_analysis_context(self) -> None:
+    def _update_analysis_menu(self):
+        ready = self.active_doc is not None and self._load_thread is None
+        self.summary_act.setEnabled(ready)
+        self.detail_act.setEnabled(ready)
+        self.rerun_act.setEnabled(self._patch_allowed())
+
+    def _rerun_analysis(self):
+        if not self._patch_allowed():
+            return
+        owner = self._working_midi
+        doc = self.active_doc
+        revision = owner.revision
+        if QMessageBox.question(self, "Re-run Analysis", "Regenerate deterministic analysis? This may take some time.",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                QMessageBox.StandardButton.Cancel) != QMessageBox.StandardButton.Yes:
+            return
+        if not self._patch_allowed() or self._working_midi is not owner or owner.revision != revision:
+            return
+        dialog = None
+        try:
+            dialog = AnalysisContextDialog(owner.working_path, parent=self, mode="rerun")
+            dialog.exec()
+            if (dialog.worker.error is None and dialog.worker.refreshed is not None and self.active_doc is doc
+                    and self._working_midi is owner and owner.revision == revision):
+                doc.prepared_analysis = dialog.worker.refreshed
+                self.analysis_panel.set_document(doc)
+                self.viewport_tabs.refresh_harmony_annotations()
+                self.log.appendPlainText("Deterministic analysis refreshed.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Re-run Analysis", str(exc))
+        finally:
+            if dialog is not None:
+                dialog.deleteLater()
+
+    def show_analysis_context(self, mode="review") -> None:
+        if isinstance(mode, bool):
+            mode = "review"
         if self.active_doc is None:
             return
 
         if self._load_thread is not None:
+            return
+
+        # A review is a consumer of prepared evidence, never a request
+        # to perform deterministic analysis implicitly.
+        prepared = self.active_doc.prepared_analysis
+        if prepared is None:
+            QMessageBox.information(
+                self, "Analysis Context",
+                "Prepared analysis is unavailable for this revision. "
+                "Choose Re-run Analysis while playback is stopped.",
+            )
             return
 
         # Use the successfully loaded document, rather
@@ -832,7 +1188,7 @@ class MainWindow(QMainWindow):
         try:
             dialog = AnalysisContextDialog(
                 path, parent=self,
-                prepared=self.active_doc.prepared_analysis,
+                prepared=prepared, **({"mode": mode} if mode != "review" else {}),
             )
 
             dialog.exec()
@@ -848,7 +1204,7 @@ class MainWindow(QMainWindow):
     def export_brief_dialog(self) -> None:
         if self.active_doc is None:
             return
-        default_name = f"{self.active_doc.filepath.stem}_brief.txt"
+        default_name = f"{getattr(self.active_doc, 'display_path', self.active_doc.filepath).stem}_brief.txt"
         out_path, _ = QFileDialog.getSaveFileName(
             self, "Export Musical Brief", default_name, "Text files (*.txt);;All files (*)"
         )
@@ -892,6 +1248,13 @@ class MainWindow(QMainWindow):
             return None
         synth = self.render_tabs.to_synth_config()
         opts = self.render_tabs.to_render_options()
+        from midi_studio.ui.audio_effects import load_config
+        try:
+            opts.effects = load_config(self.settings)
+            opts.effects.resolved(synth.sample_rate)
+        except Exception as exc:
+            QMessageBox.warning(self, "MIDI Studio", f"Invalid audio effects: {exc}")
+            return None
         midis = self.render_tabs.midi_list.items()
         if ACTIVE_RENDER_ENTRY in midis:
             if self._working_midi is None:

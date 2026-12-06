@@ -17,13 +17,19 @@ class LivePlayerTransportTests(unittest.TestCase):
             self.player = LiveFluidPlayer()
 
         self.lib = Mock()
+        self.lib.fluid_synth_system_reset.return_value = 0
+        self.lib.fluid_player_stop.return_value = 0
+        self.lib.fluid_player_join.return_value = 0
         self.lib.fluid_player_add.return_value = 0
+        self.lib.fluid_player_set_playback_callback.return_value = 0
         self.lib.fluid_player_play.return_value = 0
         self.lib.fluid_player_seek.return_value = 0
         self.lib.fluid_player_get_current_tick.return_value = 0
         self.lib.new_fluid_player.return_value = 101
 
         self.player._lib = self.lib
+        self.player._settings = 99
+        self.lib.new_fluid_audio_driver.return_value = 102
         self.player._synth = 100
         self.player._player = 101
         self.player._midi_path = Path("specimen.mid")
@@ -122,6 +128,24 @@ class LivePlayerTransportTests(unittest.TestCase):
 
         self.assertFalse(self.player.is_playing)
         self.assertEqual(self.player.current_tick(), 960)
+
+
+    def test_restart_resets_state(self):
+        self.player.play()
+        self.player.stop()
+        self.lib.fluid_synth_system_reset.reset_mock()
+        self.player.play()
+        self.assertTrue(self.player.is_playing)
+        self.lib.fluid_synth_system_reset.assert_called_once_with(100)
+
+    def test_resume_does_not_reset_state(self):
+        self.player.play()
+        self.lib.fluid_player_get_current_tick.return_value = 480
+        self.player.pause()
+        self.lib.fluid_synth_system_reset.reset_mock()
+        self.player.play()
+        self.assertTrue(self.player.is_playing)
+        self.lib.fluid_synth_system_reset.assert_not_called()
 
 
 if __name__ == "__main__":

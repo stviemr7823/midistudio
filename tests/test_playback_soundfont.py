@@ -27,6 +27,7 @@ class PlaybackSoundFontTests(unittest.TestCase):
             Path(path).touch()
         s = QSettings(str(root / "settings.ini"), QSettings.Format.IniFormat)
         s.setValue("soundfonts", [self.a, self.b])
+        self.settings = s
         self.c = RenderTabsController(s)
         self.c.load_settings()
         self.bar = PlaybackSoundFontBar(self.c)
@@ -61,8 +62,9 @@ class PlaybackSoundFontTests(unittest.TestCase):
 
     def test_failed_load_disables_playback(self):
         from midi_studio.audio.models import SynthConfig
+        from midi_studio.playback.ladspa_config import EffectsConfig
 
-        w = SimpleNamespace(_sync_timer=Mock(), transport=Mock(),
+        w = SimpleNamespace(settings=self.settings, _sync_timer=Mock(), transport=Mock(),
             live_player=Mock(), render_tabs=Mock(), play_pause_act=Mock(),
             stop_act=Mock(), playback_soundfont_bar=Mock(), log=Mock())
 
@@ -83,10 +85,11 @@ class PlaybackSoundFontTests(unittest.TestCase):
 
         w.live_player.load_midi.assert_called_once()
 
-        path_arg, effective_config = (
+        path_arg, effective_config, effects = (
             w.live_player.load_midi.call_args.args
         )
 
+        self.assertEqual(effects, EffectsConfig())
         self.assertEqual(path_arg, doc.filepath)
         self.assertEqual(effective_config.polyphony, 400)
         self.assertEqual(config.polyphony, 256)
@@ -97,6 +100,7 @@ class PlaybackSoundFontTests(unittest.TestCase):
         )
         w.play_pause_act.setEnabled.assert_called_once_with(False)
         w.transport.set_enabled_state.assert_called_once_with(False)
+        w.stop_act.setEnabled.assert_called_once_with(False)
         w.playback_soundfont_bar.set_status.assert_called_once_with("Playback load failed — see Log")
 
     def test_disabled_playback_does_not_start(self):

@@ -117,6 +117,14 @@ class LMReviewTests(unittest.TestCase):
         self.assertEqual(kw["timeout"], (10.0, 30.0))
         self.assertFalse(kw["allow_redirects"])
 
+    def test_explicit_instructions(self):
+        self.boot.unlink()
+        result = generate_review("Compact briefing", config_path=self.config,
+                                 env_path=self.env, boot_path=self.boot,
+                                 instructions="Musical instructions")
+        self.assertEqual(result, "A musical review.")
+        self.assertEqual(self.post.call_args.kwargs["json"]["messages"][0]["content"], "Musical instructions")
+
     def test_missing_credential(self):
         self.env.unlink()
 

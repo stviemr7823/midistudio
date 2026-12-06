@@ -86,6 +86,7 @@ from midi_studio.engine.evidence_store import (
 
 
 PIPELINE_VERSION = "theory-pipeline-v10"
+MUSICAL_PREPARATION_VERSION = "musical-preparation-v1:musical-briefing-v2"
 
 PITCH_CLASSES = (
     "C","C#","D","Eb","E","F",
@@ -468,7 +469,7 @@ def compact_progressions(timelines,mapping):
     return examples
 
 
-def analyze_theory(path):
+def analyze_theory(path, *, include_briefing=False):
 
     path = Path(path)
 
@@ -793,6 +794,12 @@ def analyze_theory(path):
             "some grouped meters are unsupported."
         )
 
+    if include_briefing:
+        from midi_studio.engine.musical_briefing import prepare_musical_briefing
+        evidence["musical_preparation"] = prepare_musical_briefing(
+            evidence, notes, mapping, global_tonality, windows
+        )
+
     if hashlib.sha256(
         path.read_bytes()
     ).hexdigest()!=source_id:
@@ -985,6 +992,12 @@ def production_records(evidence):
         },
     )
 
+    if "musical_preparation" in evidence:
+        yield EvidenceRecord(
+            "musical-preparation", "musical-preparation",
+            evidence["musical_preparation"],
+        )
+
     yield EvidenceRecord(
         "theory-report","report",
         {"text":render_theory_report(evidence),
@@ -992,7 +1005,26 @@ def production_records(evidence):
     )
 
 
-def publish_theory(store,path):
+def valid_musical_preparation(preparation, source_id):
+    """Check the persisted reporting contract and specimen identity."""
+    if not isinstance(source_id, str) or len(source_id) != 64:
+        return False
+    if not isinstance(preparation, dict):
+        return False
+    briefing = preparation.get("briefing")
+    retained = preparation.get("evidence")
+    summary = preparation.get("summary")
+    if not isinstance(briefing, dict) or briefing.get("format") != "musical-briefing-v2":
+        return False
+    source = briefing.get("source")
+    if not isinstance(source, dict) or source.get("midi_sha256") != source_id:
+        return False
+    return (isinstance(retained, dict)
+            and all(isinstance(retained.get(k), dict) for k in ("motivic", "harmonic", "observations"))
+            and isinstance(summary, str) and bool(summary.strip()))
+
+
+def publish_theory(store,path, *, force=False, include_briefing=False):
 
     path = Path(path)
 
@@ -1027,6 +1059,8 @@ def publish_theory(store,path):
             "occurrence_limit":8,
             "tonal_window_width":8,
             "tonal_window_advance":4,
+            **({"musical_preparation": MUSICAL_PREPARATION_VERSION}
+               if include_briefing else {}),
         },
     )
 
@@ -1034,11 +1068,28 @@ def publish_theory(store,path):
 
     # Reuse before expensive analytical work.
 
-    if store.analysis(aid) is not None:
+    if not force and store.analysis(aid) is not None:
 
+        if include_briefing:
+            # Identity alone does not establish that a cached preparation
+            # is complete. Do not silently replace an incompatible snapshot.
+            record = store.record(aid, "musical-preparation",
+                                  max_payload_bytes=8 * 1024 * 1024)
+            if record is None or not valid_musical_preparation(
+                record.payload, source.source_id
+            ):
+                raise ValueError(
+                    "Cached musical preparation is incompatible; "
+                    "explicit reanalysis is required."
+                )
         return aid,True
 
-    evidence = analyze_theory(path)
+    evidence = analyze_theory(path, **({"include_briefing": True}
+                                      if include_briefing else {}))
+    if include_briefing and not valid_musical_preparation(
+        evidence.get("musical_preparation"), source.source_id
+    ):
+        raise ValueError("Compatible musical preparation unavailable")
 
     if evidence["source"]["midi_sha256"]!=source.source_id:
 
@@ -1050,6 +1101,7 @@ def publish_theory(store,path):
         source,
         identity,
         production_records(evidence),
+        **({"replace": True} if force else {}),
     )
 
     return aid,False

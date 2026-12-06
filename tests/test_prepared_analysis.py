@@ -10,9 +10,14 @@ from midi_studio.ui import main_window as main
 
 class PreparedAnalysisTests(unittest.TestCase):
     def test_preparation_retains_evidence_without_lm(self):
-        evidence = {"source": {"name": "Example"}}
+        evidence = {"source": {"name": "Example", "midi_sha256": "a" * 64},
+                    "musical_preparation": {
+                        "briefing": {"format": "musical-briefing-v2",
+                                     "source": {"midi_sha256": "a" * 64}},
+                        "evidence": {"motivic": {}, "harmonic": {}, "observations": {}},
+                        "summary": "Prepared summary"}}
         with patch.object(ctx, "EvidenceStore") as store, \
-             patch.object(ctx, "publish_theory", return_value=("id", True)), \
+             patch.object(ctx, "publish_theory", return_value=("id", True)) as publish, \
              patch.object(ctx, "recover_report_evidence", return_value=evidence) as recover, \
              patch.object(ctx, "render_general_summary", return_value="Summary"), \
              patch.object(ctx, "generate_review") as lm:
@@ -20,8 +25,9 @@ class PreparedAnalysisTests(unittest.TestCase):
                 "text": "Detail", "presentation_version": ctx.PRESENTATION_VERSION})
             prepared = ctx.prepare_analysis("x.mid", "db")
             self.assertIs(prepared.evidence, evidence)
-            self.assertEqual(prepared.products[:3], ("Detail", True, "Summary"))
+            self.assertEqual(prepared.products[:3], ("Detail", True, "Prepared summary"))
             recover.assert_called_once()
+            publish.assert_called_once_with(store.return_value, Path("x.mid"), include_briefing=True)
             lm.assert_not_called()
 
     def test_missing_evidence_rejects_preparation(self):
@@ -37,7 +43,8 @@ class PreparedAnalysisTests(unittest.TestCase):
              patch.object(ctx, "generate_review", return_value="Review") as lm:
             worker.run()
         load.assert_not_called()
-        lm.assert_called_once_with("Detail")
+        lm.assert_not_called()
+        self.assertEqual(worker.review_error, "Compatible musical briefing unavailable.")
         self.assertEqual(worker.summary_text, "Summary")
 
     def test_loader_publishes_only_prepared_document(self):

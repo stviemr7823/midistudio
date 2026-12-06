@@ -9,6 +9,7 @@ No modulation or functional harmony is inferred.
 from __future__ import annotations
 
 import math
+from bisect import bisect_right
 
 from dataclasses import dataclass
 from enum import StrEnum
@@ -359,6 +360,24 @@ def analyze_global(
     )
 
 
+def _vertical_measure_weights(verticals, measures):
+    """Distribute exact vertical duration weights to intersecting measures."""
+    ends = tuple(m.end_tick for m in measures)
+    rows = [[Fraction(0) for _ in range(12)] for m in measures]
+    for v in verticals:
+        if not v.pitch_classes:
+            continue
+        i = bisect_right(ends, v.start_tick)
+        while i < len(measures) and measures[i].start_tick < v.end_tick:
+            m = measures[i]
+            overlap = min(m.end_tick, v.end_tick) - max(m.start_tick, v.start_tick)
+            if overlap > 0:
+                for pc in v.pitch_classes:
+                    rows[i][pc] += overlap
+            i += 1
+    return tuple(tuple(row) for row in rows)
+
+
 def analyze_windows(
     notes: np.ndarray,
     verticals: Iterable[VerticalObservation],
@@ -390,30 +409,25 @@ def analyze_windows(
 
     width = min(width, len(measures))
 
-    verticals = tuple(verticals)
-
-    # Compute each measure's evidence once.
-    # Exact fractional weights preserve chronology.
-
-    prefix = [tuple(Fraction(0) for _ in range(12))]
-
-    for measure in measures:
-
-        evidence = collect_evidence(
-            notes,
-            verticals,
-            start_tick=measure.start_tick,
-            end_tick=measure.end_tick,
-            weighting=weighting,
+    # Only vertical-duration collection uses the optimized path.
+    # Other weighting methods retain their original semantics.
+    if weighting == TonalWeighting.VERTICAL_DURATION:
+        measure_weights = _vertical_measure_weights(verticals, measures)
+    else:
+        verticals = tuple(verticals)
+        measure_weights = (
+            collect_evidence(
+                notes, verticals,
+                start_tick=measure.start_tick,
+                end_tick=measure.end_tick,
+                weighting=weighting,
+            ).weights
+            for measure in measures
         )
 
-        prefix.append(tuple(
-            a + b
-            for a, b in zip(
-                prefix[-1],
-                evidence.weights,
-            )
-        ))
+    prefix = [tuple(Fraction(0) for _ in range(12))]
+    for weights in measure_weights:
+        prefix.append(tuple(a + b for a, b in zip(prefix[-1], weights)))
 
     windows = []
 

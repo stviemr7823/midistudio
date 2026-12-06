@@ -23,6 +23,8 @@ from PySide6.QtWidgets import (
 
 from midi_studio.engine.gm_spec import midi_note_name
 from midi_studio.models import MidiDocument
+from midi_studio.engine.midi_brief import metadata_observation_lines
+from midi_studio.midi.metadata import read_metadata
 from midi_studio.ui.brief_presentation import (
     concise_sections,
     key_description,
@@ -92,7 +94,7 @@ class ScoreOverviewWidget(QFrame):
                 w.setText("—")
             return
 
-        self.title_lbl.setText(doc.filepath.name)
+        self.title_lbl.setText((getattr(doc, 'display_path', None) or doc.filepath).name)
 
         if doc.key_signatures:
             keys = list(dict.fromkeys(k.key for k in doc.key_signatures))
@@ -249,22 +251,35 @@ def _instrumentation_html(doc):
 
 def _overview_html(doc):
     """Compose the musician-facing Overview from existing evidence."""
-    parts = [
-        f"<h2>{escape(doc.filepath.name)}</h2>",
+    parts = [f"<h2>{escape((getattr(doc, 'display_path', None) or doc.filepath).name)}</h2>"]
+    midi = getattr(doc, "raw_midi", None)
+    if midi is not None:
+        metadata = read_metadata(midi)
+        if metadata.title.strip():
+            parts.append(f"<h3>{escape(metadata.title)}</h3>")
+        if metadata.composer.strip():
+            parts.append(f"<p><b>{escape(metadata.composer)}</b></p>")
+
+    # Keep descriptive information near the filename, not below the long
+    # instrumentation table. Retain the full metadata in Observations.
+    parts.extend([
+        "<h3>Observations</h3>",
+        "<h4>Composition information (embedded MIDI metadata)</h4>",
+    ])
+    for entry in metadata_observation_lines(doc):
+        parts.append("<p>" + escape(entry).replace("\n", "<br>") + "</p>")
+
+    parts.extend([
         "<h3>Overview</h3>",
         _measurement_html(doc),
         "<h3>Instrumentation</h3>",
         _instrumentation_html(doc),
-    ]
-
+    ])
     for heading, content in concise_sections(doc):
         if heading in ("Overview", "Instrumentation"):
             continue
-
-        body = escape(content).replace("\\n", "<br>")
-        parts.append(
-            f"<h3>{escape(heading)}</h3><p>{body}</p>"
-        )
+        body = escape(content).replace("\n", "<br>")
+        parts.append(f"<h3>{escape(heading)}</h3><p>{body}</p>")
 
     if getattr(doc, "prepared_analysis", None) is not None:
         parts.append(

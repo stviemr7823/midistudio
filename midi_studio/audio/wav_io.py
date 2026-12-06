@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 
-def read_wav_float64(wav_path: Path) -> tuple[np.ndarray, int]:
+def _read_pcm_wav_float64(wav_path: Path) -> tuple[np.ndarray, int]:
     """Read a WAV file into a float64 array of shape (samples, channels) in [-1.0, 1.0]."""
     with wave.open(str(wav_path), "rb") as wf:
         n_channels = wf.getnchannels()
@@ -58,3 +58,52 @@ def write_wav_pcm16(wav_path: Path, samples: np.ndarray, sample_rate: int) -> No
         wf.setsampwidth(2)
         wf.setframerate(int(sample_rate))
         wf.writeframes(pcm16.tobytes())
+
+
+
+def read_wav_float64(wav_path):
+    """Read PCM or IEEE float RIFF WAV without clipping overloads."""
+    import wave
+    try:
+        return _read_pcm_wav_float64(wav_path)
+    except wave.Error as exc:
+        if str(exc) != "unknown format: 3":
+            raise
+    import struct
+    import numpy as np
+    from pathlib import Path
+    with Path(wav_path).open("rb") as f:
+        header = f.read(12)
+        if len(header) != 12 or header[:4] != b"RIFF" or header[8:] != b"WAVE":
+            raise wave.Error("unsupported float WAV container")
+        end = 8 + struct.unpack_from("<I", header, 4)[0]
+        if end > Path(wav_path).stat().st_size:
+            raise wave.Error("truncated RIFF WAV")
+        fmt = None
+        data = None
+        while f.tell() + 8 <= end:
+            tag, size = struct.unpack("<4sI", f.read(8))
+            start = f.tell()
+            if start + size > end:
+                raise wave.Error("truncated WAV chunk")
+            if tag == b"fmt ":
+                if size < 16:
+                    raise wave.Error("invalid WAV format chunk")
+                fmt = struct.unpack("<HHIIHH", f.read(16))
+            elif tag == b"data":
+                if data is not None:
+                    raise wave.Error("multiple WAV data chunks unsupported")
+                data = (start, size)
+            f.seek(start + size + (size & 1))
+        if fmt is None or data is None:
+            raise wave.Error("missing WAV format or data")
+        code, channels, rate, byte_rate, align, bits = fmt
+        if code != 3 or bits not in (32, 64) or channels < 1 or rate < 1 or align != channels * (bits // 8) or byte_rate != rate * align or data[1] % align:
+            raise wave.Error("invalid IEEE float WAV format")
+        f.seek(data[0]); raw = f.read(data[1])
+        if len(raw) != data[1]:
+            raise wave.Error("truncated WAV samples")
+    samples = np.frombuffer(raw, dtype="<f4" if bits == 32 else "<f8").astype(np.float64).reshape(-1, channels)
+    if not np.isfinite(samples).all():
+        raise wave.Error("non-finite IEEE float WAV samples")
+    return samples, rate

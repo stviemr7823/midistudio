@@ -43,4 +43,4 @@ class MusicalOrganizationTests(unittest.TestCase):
         lines,figures,_=continuing_passages(mono,notes,480)
         text=' '.join(melodic_organization_lines(dict(motives=[],passages=lines,figurations=figures),{}))
         self.assertIn('arch-shaped',text)
-        self.assertIn('100% stepwise',text)
+        self.assertIn('predominantly conjunct motion',text)

@@ -9,6 +9,8 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
@@ -142,19 +144,35 @@ class RenderTabsController(QObject):
 
     def _build_effects_tab(self) -> QWidget:
         w = QWidget()
-        lay = QHBoxLayout(w)
+        outer = QVBoxLayout(w)
+        lay = QHBoxLayout()
+        outer.addLayout(lay)
 
-        self.reverb_on = QGroupBox("Reverb")
+        self.reverb_on = QGroupBox("Native reverb")
         self.reverb_on.setCheckable(True)
         self.reverb_on.setChecked(True)
         rf = QFormLayout(self.reverb_on)
         self.rv_room = spin(0.0, 1.2, 0.2, 0.05)
         self.rv_damp = spin(0.0, 1.0, 0.0, 0.05)
-        self.rv_width = spin(0.0, 100.0, 0.5, 0.5)
+        self.rv_width = spin(0.0, 100.0, 0.5, 0.05)
+        self.rv_width.setToolTip(
+            "Native FluidSynth width: 0–1 recommended. Higher values may "
+            "cause mono cancellation. Existing custom values are preserved."
+        )
+        self.rv_width_warning = QLabel()
+        self.rv_width_warning.setWordWrap(True)
+        def update_width_warning(value):
+            self.rv_width_warning.setText(
+                "Width above 1: extreme stereo separation; check mono compatibility."
+                if value > 1 else "Recommended width: 0–1."
+            )
+        self.rv_width.valueChanged.connect(update_width_warning)
+        update_width_warning(self.rv_width.value())
         self.rv_level = spin(0.0, 1.0, 0.9, 0.05)
         rf.addRow("Room size:", self.rv_room)
         rf.addRow("Damping:", self.rv_damp)
-        rf.addRow("Width:", self.rv_width)
+        rf.addRow("Width (native):", self.rv_width)
+        rf.addRow(self.rv_width_warning)
         rf.addRow("Level:", self.rv_level)
         self.rv_preset = PresetBar(
             "reverb",
@@ -163,7 +181,6 @@ class RenderTabsController(QObject):
             self.settings,
         )
         rf.addRow(self.rv_preset)
-
         self.chorus_on = QGroupBox("Chorus")
         self.chorus_on.setCheckable(True)
         self.chorus_on.setChecked(True)
@@ -192,9 +209,56 @@ class RenderTabsController(QObject):
         ):
             widget.valueChanged.connect(lambda _val: self.synth_config_changed.emit())
 
-        lay.addWidget(self.reverb_on, 1)
+        reverb_panel = QGroupBox("Reverberation")
+        rl = QVBoxLayout(reverb_panel)
+        self.reverb_engine = QComboBox()
+        for label, key in (("Native", None), ("GVerb", "gverb"), ("Plate", "plate"), ("TAP", "tap_reverb")):
+            self.reverb_engine.addItem(label, key)
+        rl.addWidget(self.reverb_engine)
+        rl.addWidget(self.reverb_on)
+        self.alternative_panel = QWidget()
+        alt = QVBoxLayout(self.alternative_panel)
+        from midi_studio.ui.audio_effects import REVERB_PROFILES
+        self.acoustic_preset = QComboBox()
+        self.acoustic_preset.addItem("Custom / saved configuration", None)
+        self.alternative_configure = QPushButton("Configure reverb…")
+        alt.addWidget(self.acoustic_preset)
+        alt.addWidget(self.alternative_configure)
+        alt.addWidget(QLabel("Alternative reverb: live playback only"))
+        alt.addStretch(1)
+        rl.addWidget(self.alternative_panel)
+        lay.addWidget(reverb_panel, 1)
         lay.addWidget(self.chorus_on, 1)
+        self.acoustic_summary = QLabel()
+        self.acoustic_summary.setWordWrap(True)
+        self.acoustic_configure = QPushButton("LADSPA Effects…")
+        footer = QHBoxLayout()
+        footer.addWidget(self.acoustic_configure)
+        footer.addWidget(self.acoustic_summary, 1)
+        outer.addLayout(footer)
+        self.refresh_acoustic_summary()
         return w
+
+    def refresh_acoustic_summary(self):
+        from midi_studio.ui.audio_effects import load_config, NAMES, REVERB_PROFILES, reverb_part, matching_profile
+        try:
+            c = load_config(self.settings)
+        except (ValueError, TypeError, KeyError):
+            self.acoustic_summary.setText("Invalid saved configuration. Open Audio Effects to recover.")
+            return
+        self.reverb_engine.setCurrentIndex(self.reverb_engine.findData(c.reverb))
+        self.reverb_on.setVisible(c.reverb is None)
+        self.alternative_panel.setVisible(c.reverb is not None)
+        self.acoustic_preset.clear()
+        self.acoustic_preset.addItem("Custom / saved configuration", None)
+        profiles = {name: profile for name, profile in REVERB_PROFILES.items() if profile.reverb == c.reverb and c.reverb is not None}
+        for name in profiles:
+            self.acoustic_preset.addItem(name, name)
+        match = matching_profile(c, profiles, reverb_part)
+        self.acoustic_preset.setCurrentIndex(self.acoustic_preset.findData(match))
+        engine = NAMES[c.reverb] if c.reverb else "Native settings"
+        inserts = ", ".join(NAMES[k] for k in c.chain) or "None"
+        self.acoustic_summary.setText(f"Reverb: {engine} | Processing: {inserts} (LADSPA live only)")
 
     def _build_synth_tab(self) -> QWidget:
         w = QWidget()

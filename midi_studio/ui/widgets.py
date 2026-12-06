@@ -33,6 +33,10 @@ REVERB_PRESETS: dict[str, tuple[float, float, float, float]] = {
     "Cathedral": (1.1, 0.1, 1.0, 1.0),
 }
 
+from midi_studio.audio.acoustic_presets import ACOUSTIC_PRESETS
+
+REVERB_PRESETS.update(ACOUSTIC_PRESETS)
+
 # Chorus: (voices, level, speed_hz, depth_ms)
 CHORUS_PRESETS: dict[str, tuple[int, float, float, float]] = {
     "FluidSynth default": (3, 2.0, 0.3, 8.0),

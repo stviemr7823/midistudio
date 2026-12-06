@@ -76,3 +76,4 @@ class RenderOptions:
     interp_label: str = "Default (4th order)"
     verbose: bool = False
     extra_args: str = ""
+    effects: object = None  # immutable EffectsConfig snapshot, optional

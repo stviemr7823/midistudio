@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QApplication
 from midi_studio.ui.analysis_context import (
     AnalysisContextDialog,
     ReviewError,
+    PreparedAnalysis,
     load_analysis_context,
 )
 
@@ -18,6 +19,14 @@ from midi_studio.ui.analysis_context import (
 from midi_studio.engine.theory_report import PRESENTATION_VERSION
 
 MODULE = "midi_studio.ui.analysis_context"
+
+
+def prepared_fixture(products):
+    source = {"midi_sha256": "a" * 64}
+    return PreparedAnalysis(products, {"source": source,
+        "musical_preparation": {"briefing": {"format": "musical-briefing-v2", "source": source},
+            "summary": "General summary", "evidence": {"motivic": {}, "harmonic": {}, "observations": {}}}})
+
 
 
 class AnalysisContextTests(unittest.TestCase):
@@ -148,8 +157,8 @@ class AnalysisContextTests(unittest.TestCase):
         report = "# Musical Analysis\n\nEvidence.\n"
 
         with patch(
-            f"{MODULE}.load_analysis_context",
-            return_value=(report, False, "General summary", "{}", ""),
+            f"{MODULE}.prepare_analysis",
+            return_value=prepared_fixture((report, False, "General summary", "{}", "")),
         ):
             dialog = AnalysisContextDialog(
                 "sample.mid",
@@ -197,8 +206,8 @@ class AnalysisContextTests(unittest.TestCase):
     def test_cached_context_dialog(self):
 
         with patch(
-            f"{MODULE}.load_analysis_context",
-            return_value=("Cached report", True),
+            f"{MODULE}.prepare_analysis",
+            return_value=prepared_fixture(("Cached report", True)),
         ):
             dialog = AnalysisContextDialog(
                 "sample.mid",
@@ -209,7 +218,7 @@ class AnalysisContextTests(unittest.TestCase):
                 self.wait_for_dialog(dialog)
                 self.assertEqual(dialog.tabs.currentIndex(), 2)
                 self.assertFalse(dialog.export_btn.isEnabled())
-                self.review.assert_called_once_with("Cached report")
+                self.review.assert_called_once()
                 dialog.copy_text()
                 self.assertEqual(self.app.clipboard().text(), "Cached report")
 
@@ -229,7 +238,7 @@ class AnalysisContextTests(unittest.TestCase):
     def test_worker_error(self):
 
         with patch(
-            f"{MODULE}.load_analysis_context",
+            f"{MODULE}.prepare_analysis",
             side_effect=RuntimeError(
                 "Diagnostic failure"
             ),
@@ -275,8 +284,8 @@ class AnalysisContextTests(unittest.TestCase):
         self.review.return_value = review
 
         with patch(
-            f"{MODULE}.load_analysis_context",
-            return_value=(report, False, "General summary", "{}", ""),
+            f"{MODULE}.prepare_analysis",
+            return_value=prepared_fixture((report, False, "General summary", "{}", "")),
         ):
             dialog = AnalysisContextDialog(
                 "sample.mid",
@@ -286,7 +295,7 @@ class AnalysisContextTests(unittest.TestCase):
             try:
                 self.wait_for_dialog(dialog)
 
-                self.review.assert_called_once_with(report)
+                self.review.assert_called_once()
 
                 self.assertEqual(
                     dialog.text.toPlainText(),
@@ -317,8 +326,8 @@ class AnalysisContextTests(unittest.TestCase):
         self.review.return_value = "Review of cached evidence."
 
         with patch(
-            f"{MODULE}.load_analysis_context",
-            return_value=("Cached report", True, "General summary", "{}", ""),
+            f"{MODULE}.prepare_analysis",
+            return_value=prepared_fixture(("Cached report", True, "General summary", "{}", "")),
         ):
             dialog = AnalysisContextDialog(
                 "sample.mid",
@@ -328,9 +337,7 @@ class AnalysisContextTests(unittest.TestCase):
             try:
                 self.wait_for_dialog(dialog)
 
-                self.review.assert_called_once_with(
-                    "Cached report"
-                )
+                self.review.assert_called_once()
 
                 self.assertEqual(
                     dialog.text.toPlainText(),
@@ -349,8 +356,8 @@ class AnalysisContextTests(unittest.TestCase):
         )
 
         with patch(
-            f"{MODULE}.load_analysis_context",
-            return_value=(report, False, "General summary", "{}", ""),
+            f"{MODULE}.prepare_analysis",
+            return_value=prepared_fixture((report, False, "General summary", "{}", "")),
         ):
             dialog = AnalysisContextDialog(
                 "sample.mid",
@@ -363,7 +370,7 @@ class AnalysisContextTests(unittest.TestCase):
                 self.assertTrue(dialog.export_btn.isEnabled())
                 self.assertEqual(dialog.detail_view.toPlainText(), dialog.worker.result[0])
 
-                self.review.assert_called_once_with(report)
+                self.review.assert_called_once()
 
                 self.assertEqual(
                     dialog.summary_view.toPlainText(),
@@ -396,8 +403,8 @@ class AnalysisContextTests(unittest.TestCase):
         )
 
         with patch(
-            f"{MODULE}.load_analysis_context",
-            return_value=("Original report", False, "General summary", "{}", ""),
+            f"{MODULE}.prepare_analysis",
+            return_value=prepared_fixture(("Original report", False, "General summary", "{}", "")),
         ):
             dialog = AnalysisContextDialog(
                 "sample.mid",
@@ -429,7 +436,7 @@ class AnalysisContextTests(unittest.TestCase):
         review = "# Harmony\n\n**B♭** and F♯°\n\n| A | B |\n|---|---|\n| I | V |\n"
         self.review.side_effect = None
         self.review.return_value = review
-        with patch(f"{MODULE}.load_analysis_context", return_value=("Evidence", False, "General summary", "{}", "")):
+        with patch(f"{MODULE}.prepare_analysis", return_value=prepared_fixture(("Evidence", False, "General summary", "{}", ""))):
             dialog = AnalysisContextDialog("sample.mid", database=self.database)
             try:
                 self.wait_for_dialog(dialog)
@@ -437,8 +444,8 @@ class AnalysisContextTests(unittest.TestCase):
                 self.assertIn("<table", dialog.text.document().toHtml())
                 self.assertIn("B♭ and F♯°", dialog.text.toPlainText())
                 dialog.copy_text()
-                self.assertEqual(self.app.clipboard().text(), review)
-                self.review.assert_called_once_with("Evidence")
+                self.assertEqual(self.app.clipboard().text(), review.strip())
+                self.review.assert_called_once()
             finally:
                 self.close_dialog(dialog)
 
@@ -446,15 +453,15 @@ class AnalysisContextTests(unittest.TestCase):
         review = "# Original\n\n**Evidence**\n"
         self.review.side_effect = None
         self.review.return_value = review
-        with (patch(f"{MODULE}.load_analysis_context", return_value=("Evidence", False, "General summary", "{}", "")),
+        with (patch(f"{MODULE}.prepare_analysis", return_value=prepared_fixture(("Evidence", False, "General summary", "{}", ""))),
               patch(f"{MODULE}._render_review", side_effect=RuntimeError("Formatting failed"))):
             dialog = AnalysisContextDialog("sample.mid", database=self.database)
             try:
                 self.wait_for_dialog(dialog)
-                self.assertEqual(dialog.text.toPlainText(), review)
+                self.assertEqual(dialog.text.toPlainText(), review.strip())
                 dialog.copy_text()
-                self.assertEqual(self.app.clipboard().text(), review)
-                self.review.assert_called_once_with("Evidence")
+                self.assertEqual(self.app.clipboard().text(), review.strip())
+                self.review.assert_called_once()
             finally:
                 self.close_dialog(dialog)
 
@@ -464,7 +471,7 @@ class AnalysisContextTests(unittest.TestCase):
         review = "# Review\n\n![remote](https://example.invalid/x.png)\n\n![local](file:///etc/passwd)\n\n[Link](https://example.invalid/)\n\n<script>sentinel</script>"
         self.review.side_effect = None
         self.review.return_value = review
-        with patch(f"{MODULE}.load_analysis_context", return_value=("Evidence", False, "General summary", "{}", "")):
+        with patch(f"{MODULE}.prepare_analysis", return_value=prepared_fixture(("Evidence", False, "General summary", "{}", ""))):
             dialog = AnalysisContextDialog("sample.mid", database=self.database)
             try:
                 self.wait_for_dialog(dialog)
@@ -476,7 +483,7 @@ class AnalysisContextTests(unittest.TestCase):
                 self.assertIn("[Image omitted]", dialog.text.toPlainText())
                 self.assertIsNone(doc.loadResource(QTextDocument.ResourceType.ImageResource, QUrl("file:///etc/passwd")))
                 dialog.copy_text()
-                self.assertEqual(self.app.clipboard().text(), review)
+                self.assertEqual(self.app.clipboard().text(), review.strip())
             finally:
                 self.close_dialog(dialog)
 

@@ -10,6 +10,26 @@ from __future__ import annotations
 from midi_studio.engine.gm_spec import midi_note_name
 from midi_studio.engine.melodic_measurement import MelodicStatus
 from midi_studio.models import MidiDocument
+from midi_studio.midi.metadata import read_metadata
+
+
+def metadata_observation_lines(doc):
+    """Describe supplied metadata, never infer attribution."""
+    midi = getattr(doc, "raw_midi", None)
+    if midi is None:
+        return ["No descriptive MIDI metadata available."]
+    metadata = read_metadata(midi)
+    fields = (
+        ("Title (sequence name)", metadata.title),
+        ("Composer", metadata.composer),
+        ("Arranger", metadata.arranger),
+        ("Copyright", metadata.copyright),
+        ("Date", metadata.date),
+        ("Comments", metadata.comments),
+    )
+    lines = [f"{label}: {value}" for label, value in fields if value.strip()]
+    lines.extend(f"Additional text: {value}" for value in metadata.additional_text if value.strip())
+    return lines or ["No descriptive MIDI metadata supplied."]
 
 
 def _append_activity(lines, activity, indent="  "):
@@ -217,7 +237,7 @@ def _section_pitch_range(doc, section):
 
 def to_brief(doc: MidiDocument) -> str:
     lines: list[str] = [
-        f"MUSICAL BRIEF — {doc.filepath.name}",
+        f"MUSICAL BRIEF — {(getattr(doc, 'display_path', None) or doc.filepath).name}",
         "=" * 54,
         "",
         "OVERVIEW",
@@ -403,11 +423,13 @@ def to_brief(doc: MidiDocument) -> str:
             "musical form has not been inferred."
         )
 
-    if doc.form_observations:
-        lines.append("\nOBSERVATIONS")
+    lines.append("\nOBSERVATIONS")
+    lines.append("  Composition information (embedded MIDI metadata)")
+    for entry in metadata_observation_lines(doc):
+        lines.extend(f"    {line}" for line in entry.splitlines())
 
-        for observation in doc.form_observations:
-            lines.append(f"  — {observation}")
+    for observation in doc.form_observations:
+        lines.append(f"  — {observation}")
 
     if doc.errors:
         lines.append("\nMIDI EXTRACTION DIAGNOSTICS")

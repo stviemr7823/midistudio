@@ -306,6 +306,7 @@ class EvidenceStore:
         source: SourceIdentity,
         identity: AnalysisIdentity,
         records: Iterable[EvidenceRecord],
+        *, replace=False,
     ):
 
         """Atomically publish a complete analytical snapshot.
@@ -314,7 +315,7 @@ class EvidenceStore:
         True for a newly published snapshot.
 
         A different record collection under the same analysis
-        identity is a conflict, never an implicit overwrite.
+        identity is a conflict unless replacement is explicitly requested.
         """
 
         if source.source_id!=identity.source_id:
@@ -382,6 +383,10 @@ class EvidenceStore:
                             "pending",
                         ),
                     )
+
+                if previous is not None and replace:
+                    db.execute("DELETE FROM evidence WHERE analysis_id=?", (analysis_id,))
+                    previous = None
 
                 digest = hashlib.sha256()
                 count = 0

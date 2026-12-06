@@ -5,6 +5,9 @@ from __future__ import annotations
 import ctypes
 from pathlib import Path
 from typing import Optional
+from types import SimpleNamespace
+from midi_studio.playback.ladspa_config import EffectsConfig
+from midi_studio.playback.fluid_ladspa import Host, discover
 
 from PySide6.QtCore import QObject, Signal
 
@@ -37,7 +40,10 @@ class LiveFluidPlayer(QObject):
         self._player: Optional[ctypes.c_void_p] = None
 
         self._loaded_sfs: list[str] = []
+        self._loaded_sf_ids: list[int] = []
+        self._synth_identity: Optional[tuple] = None
         self._allocated_polyphony = 0
+        self._ladspa_configuration = EffectsConfig()
         self._midi_path: Optional[Path] = None
         self._is_playing: bool = False
         self._is_paused: bool = False
@@ -78,47 +84,54 @@ class LiveFluidPlayer(QObject):
         cp = ctypes.c_char_p
 
         # Settings
+        lib.new_fluid_settings.argtypes = []
         lib.new_fluid_settings.restype = vp
         lib.delete_fluid_settings.argtypes = [vp]
+        lib.delete_fluid_settings.restype = None
         lib.fluid_settings_setstr.argtypes = [vp, cp, cp]
+        lib.fluid_settings_setstr.restype = ci
         lib.fluid_settings_setnum.argtypes = [vp, cp, cd]
+        lib.fluid_settings_setnum.restype = ci
         lib.fluid_settings_setint.argtypes = [vp, cp, ci]
+        lib.fluid_settings_setint.restype = ci
 
         # Synth
         lib.new_fluid_synth.argtypes = [vp]
         lib.new_fluid_synth.restype = vp
         lib.delete_fluid_synth.argtypes = [vp]
+        lib.delete_fluid_synth.restype = None
+        lib.fluid_synth_system_reset.argtypes = [vp]
+        lib.fluid_synth_system_reset.restype = ci
         lib.fluid_synth_sfload.argtypes = [vp, cp, ci]
         lib.fluid_synth_sfload.restype = ci
         lib.fluid_synth_set_gain.argtypes = [vp, ctypes.c_float]
+        lib.fluid_synth_set_gain.restype = None
         lib.fluid_synth_all_notes_off.argtypes = [vp, ci]
         lib.fluid_synth_all_sounds_off.argtypes = [vp, ci]
         lib.fluid_synth_handle_midi_event.argtypes = [vp, vp]
         lib.fluid_synth_handle_midi_event.restype = ci
 
-        # Reverb / Chorus (FluidSynth 2.x API)
-        for fn, args in (
-            ("fluid_synth_set_reverb_on", [vp, ci]),
-            ("fluid_synth_set_reverb", [vp, cd, cd, cd, cd]),
-            ("fluid_synth_set_chorus_on", [vp, ci]),
-            ("fluid_synth_set_chorus", [vp, ci, cd, cd, cd, ci]),
-        ):
-            if hasattr(lib, fn):
-                getattr(lib, fn).argtypes = args
+        from midi_studio.playback.fluid_effects import bind_effects
+        bind_effects(lib)
 
         # Audio driver
         lib.new_fluid_audio_driver.argtypes = [vp, vp]
         lib.new_fluid_audio_driver.restype = vp
         lib.delete_fluid_audio_driver.argtypes = [vp]
+        lib.delete_fluid_audio_driver.restype = None
 
         # Player
         lib.new_fluid_player.argtypes = [vp]
         lib.new_fluid_player.restype = vp
         lib.delete_fluid_player.argtypes = [vp]
+        lib.delete_fluid_player.restype = None
         lib.fluid_player_add.argtypes = [vp, cp]
         lib.fluid_player_add.restype = ci
         lib.fluid_player_play.argtypes = [vp]
         lib.fluid_player_stop.argtypes = [vp]
+        lib.fluid_player_stop.restype = ci
+        lib.fluid_player_join.argtypes = [vp]
+        lib.fluid_player_join.restype = ci
         lib.fluid_player_seek.argtypes = [vp, ci]
         lib.fluid_player_get_status.argtypes = [vp]
         lib.fluid_player_get_status.restype = ci
@@ -129,129 +142,217 @@ class LiveFluidPlayer(QObject):
 
         if hasattr(lib, "fluid_player_set_playback_callback"):
             lib.fluid_player_set_playback_callback.argtypes = [vp, _PLAYBACK_CB_TYPE, vp]
+            lib.fluid_player_set_playback_callback.restype = ci
             lib.fluid_midi_event_get_type.argtypes = [vp]
             lib.fluid_midi_event_get_type.restype = ci
             lib.fluid_midi_event_get_channel.argtypes = [vp]
             lib.fluid_midi_event_get_channel.restype = ci
 
+        for name, result in (
+            ("fluid_synth_get_cpu_load", ctypes.c_double),
+            ("fluid_synth_get_active_voice_count", ctypes.c_int),
+            ("fluid_synth_get_polyphony", ctypes.c_int),
+            ("fluid_synth_get_gain", ctypes.c_float),
+        ):
+            fn = getattr(lib, name, None)
+            if fn is not None:
+                fn.argtypes = [vp]
+                fn.restype = result
         self._lib = lib
 
     # ── Synth lifecycle ───────────────────────────────────────────────────────
 
-    def _ensure_synth(self, config: SynthConfig) -> bool:
+    def diagnostics_snapshot(self) -> dict:
+        """Read on the QObject owner thread only; no native ownership changes."""
+        from PySide6.QtCore import QThread
+        if QThread.currentThread() != self.thread():
+            raise RuntimeError("Diagnostics must run on playback owner thread")
+        result = {"active": bool(self._synth), "driver_active": bool(self._driver),
+                  "soundfonts": (), "sample_rate": None, "driver": None,
+                  "cpu_load": None, "voices": None, "polyphony": None, "gain": None}
+        if self._lib is None or not self._synth:
+            return result
+        if self._synth_identity:
+            result["sample_rate"] = self._synth_identity[1]
+            result["driver"] = self._synth_identity[3]
+        result["soundfonts"] = tuple(zip(self._loaded_sfs, self._loaded_sf_ids))
+        for key, suffix in (("cpu_load", "cpu_load"), ("voices", "active_voice_count"),
+                            ("polyphony", "polyphony"), ("gain", "gain")):
+            fn = getattr(self._lib, "fluid_synth_get_" + suffix, None)
+            if fn is not None:
+                result[key] = fn(self._synth)
+        return result
+
+    def _ensure_synth(self, config: SynthConfig, effects: EffectsConfig | None = None) -> bool:
         if self._lib is None:
             self.status_message.emit("libfluidsynth not found — live playback unavailable.")
             return False
 
-        if (self._synth is not None and self._loaded_sfs == config.soundfonts
-                and self._allocated_polyphony >= config.polyphony):
-            self.apply_synth_config(config)
+        lib = self._lib
+        try:
+            effects = effects if effects is not None else EffectsConfig()
+            if not isinstance(effects, EffectsConfig):
+                raise ValueError("Invalid acoustic configuration")
+            enabled = bool(effects.chain or effects.reverb)
+            paths = {}
+            if enabled:
+                effects.resolved(config.sample_rate)
+                paths = discover()
+                for key in (*effects.chain, effects.reverb):
+                    if key and not paths.get(key):
+                        raise RuntimeError(f"Audio Effects plugin missing: {key}")
+            driver_name = default_audio_driver()
+            identity = (tuple(config.soundfonts), float(config.sample_rate),
+                        config.bank_mode, driver_name, 512, 4, effects if enabled else None)
+            if (self._synth is not None and self._synth_identity == identity
+                    and self._allocated_polyphony >= config.polyphony):
+                self.apply_synth_config(config, strict=True) if enabled else self.apply_synth_config(config)
+                return True
+            self._teardown_all()
+        except Exception as exc:
+            self.status_message.emit(str(exc))
+            return False
+
+        try:
+            settings = lib.new_fluid_settings()
+            if not settings:
+                raise RuntimeError(
+                    "FluidSynth settings allocation failed."
+                )
+            self._settings = settings
+
+            def setting(fn, name, value):
+                if fn(settings, name, value) != 0:
+                    raise RuntimeError(f"FluidSynth rejected setting {name.decode()}")
+
+            if driver_name:
+                setting(lib.fluid_settings_setstr, b"audio.driver", driver_name.encode())
+            setting(lib.fluid_settings_setnum, b"synth.sample-rate", float(config.sample_rate))
+            setting(lib.fluid_settings_setint, b"synth.polyphony", int(config.polyphony))
+            setting(lib.fluid_settings_setstr, b"synth.midi-bank-select", config.bank_mode.encode())
+            setting(lib.fluid_settings_setint, b"audio.period-size", 512)
+            setting(lib.fluid_settings_setint, b"audio.periods", 4)
+
+            if enabled:
+                setting(lib.fluid_settings_setint, b"synth.ladspa.active", 1)
+            synth = lib.new_fluid_synth(settings)
+            if not synth:
+                raise RuntimeError(
+                    "FluidSynth synthesizer allocation failed."
+                )
+            self._synth = synth
+
+            if not config.soundfonts:
+                raise RuntimeError("No SoundFonts requested for live playback.")
+            for sf_path in config.soundfonts:
+                if not Path(sf_path).is_file():
+                    raise RuntimeError(f"SoundFont not found: {sf_path}")
+                sf_id = lib.fluid_synth_sfload(synth, str(sf_path).encode("utf-8"), 1)
+                if sf_id < 0:
+                    raise RuntimeError(f"SoundFont load failed: {sf_path}")
+                self._loaded_sfs.append(sf_path)
+                self._loaded_sf_ids.append(sf_id)
+
+            self._ladspa_configuration = effects
+            self._synth_identity = identity
+            self._allocated_polyphony = config.polyphony
+            self.apply_synth_config(config, strict=True) if enabled else self.apply_synth_config(config)
+            if enabled:
+                # Host is borrowed only for construction. Synth owns the graph.
+                effects.apply(Host(lib, synth), config.sample_rate, paths)
+                self.status_message.emit("Audio Effects active for live playback.")
+                if any(k in effects.chain for k in ("fast", "tap_limiter")):
+                    self.status_message.emit("Native effect returns may bypass LADSPA peak protection.")
             return True
 
-        self._teardown_all()
-        lib = self._lib
-
-        settings = lib.new_fluid_settings()
-        driver_name = default_audio_driver()
-        if driver_name:
-            lib.fluid_settings_setstr(settings, b"audio.driver", driver_name.encode())
-        lib.fluid_settings_setnum(settings, b"synth.sample-rate", float(config.sample_rate))
-        lib.fluid_settings_setint(settings, b"synth.polyphony", int(config.polyphony))
-        lib.fluid_settings_setstr(settings, b"synth.midi-bank-select", config.bank_mode.encode())
-        lib.fluid_settings_setint(settings, b"audio.period-size", 512)
-        lib.fluid_settings_setint(settings, b"audio.periods", 4)
-
-        synth = lib.new_fluid_synth(settings)
-        loaded: list[str] = []
-        for sf_path in config.soundfonts:
-            if Path(sf_path).is_file():
-                sf_id = lib.fluid_synth_sfload(synth, sf_path.encode("utf-8"), 1)
-                if sf_id >= 0:
-                    loaded.append(sf_path)
-
-        if not loaded:
-            lib.delete_fluid_synth(synth)
-            lib.delete_fluid_settings(settings)
-            self.status_message.emit("No valid SoundFonts loaded for live playback.")
+        except Exception as exc:
+            self._teardown_all()
+            self.status_message.emit(str(exc))
             return False
 
-        driver = lib.new_fluid_audio_driver(settings, synth)
-        if not driver:
-            lib.delete_fluid_synth(synth)
-            lib.delete_fluid_settings(settings)
-            self.status_message.emit("Failed to open FluidSynth audio driver.")
-            return False
-
-        self._settings = settings
-        self._synth = synth
-        self._driver = driver
-        self._loaded_sfs = list(config.soundfonts)
-        self._allocated_polyphony = config.polyphony
-        self.apply_synth_config(config)
-        return True
-
-    def apply_synth_config(self, config: SynthConfig) -> None:
+    def apply_synth_config(self, config: SynthConfig, *, strict: bool = False) -> None:
         if self._lib is None or self._synth is None:
             return
         lib = self._lib
         synth = self._synth
         lib.fluid_synth_set_gain(synth, ctypes.c_float(config.gain))
 
-        if hasattr(lib, "fluid_synth_set_reverb_on"):
-            lib.fluid_synth_set_reverb_on(synth, 1 if config.reverb.enabled else 0)
-        if hasattr(lib, "fluid_synth_set_reverb"):
-            lib.fluid_synth_set_reverb(
-                synth,
-                config.reverb.room_size,
-                config.reverb.damping,
-                config.reverb.width,
-                config.reverb.level,
-            )
-
-        if hasattr(lib, "fluid_synth_set_chorus_on"):
-            lib.fluid_synth_set_chorus_on(synth, 1 if config.chorus.enabled else 0)
-        if hasattr(lib, "fluid_synth_set_chorus"):
-            lib.fluid_synth_set_chorus(
-                synth,
-                config.chorus.voices,
-                config.chorus.level,
-                config.chorus.speed_hz,
-                config.chorus.depth_ms,
-                0,  # FLUID_CHORUS_MOD_SINE
-            )
+        from midi_studio.playback.fluid_effects import apply_effects
+        try:
+            if self._ladspa_configuration.reverb:
+                r = config.reverb
+                # Do not mutate the UI's native reverb settings.
+                config = SimpleNamespace(reverb=SimpleNamespace(
+                    enabled=False, room_size=r.room_size, damping=r.damping,
+                    width=r.width, level=r.level), chorus=config.chorus)
+            apply_effects(lib, synth, config)
+        except RuntimeError as exc:
+            if strict:
+                raise
+            self.status_message.emit(str(exc))
 
     # ── Playback controls ─────────────────────────────────────────────────────
 
-    def load_midi(self, midi_path: Path, config: SynthConfig) -> bool:
-        if not self._ensure_synth(config):
+    def load_midi(self, midi_path: Path, config: SynthConfig, effects: EffectsConfig | None = None) -> bool:
+        if not self._ensure_synth(config, effects):
+            self._midi_path = None
             return False
 
         self.stop()
         self._midi_path = midi_path
         self._retained_tick = 0
-        return self._create_player(midi_path)
+        return self._create_player(midi_path, reset_state=True)
 
-    def _create_player(self, midi_path: Path) -> bool:
+    def _create_player(self, midi_path: Path, *, reset_state: bool = False) -> bool:
         assert self._lib is not None and self._synth is not None
         lib = self._lib
-        if self._player is not None:
-            lib.fluid_player_stop(self._player)
-            lib.delete_fluid_player(self._player)
-            self._player = None
-
-        player = lib.new_fluid_player(self._synth)
-        if hasattr(lib, "fluid_player_set_playback_callback"):
-            lib.fluid_player_set_playback_callback(player, self._cb_ref, self._synth)
-
-        if lib.fluid_player_add(player, str(midi_path).encode("utf-8")) != 0:
-            lib.delete_fluid_player(player)
-            self.status_message.emit(f"fluid_player could not load {midi_path.name}")
+        try:
+            self._release_player_and_driver()
+        except Exception as exc:
+            self.status_message.emit(str(exc))
             return False
 
-        self._player = player
-        self._is_playing = False
-        self._is_paused = False
-        return True
+        try:
+            self._is_playing = False
+            self._is_paused = False
+            if reset_state and lib.fluid_synth_system_reset(self._synth) != 0:
+                raise RuntimeError("FluidSynth musical state reset failed.")
+            player = lib.new_fluid_player(self._synth)
+            if not player:
+                raise RuntimeError(
+                    "FluidSynth player allocation failed."
+                )
+
+            self._player = player
+
+            if hasattr(lib, "fluid_player_set_playback_callback"):
+                rc = lib.fluid_player_set_playback_callback(
+                    player, self._cb_ref, self._synth
+                )
+                if rc != 0:
+                    raise RuntimeError(
+                        "FluidSynth playback callback setup failed."
+                    )
+
+            if lib.fluid_player_add(
+                player, str(midi_path).encode("utf-8")
+            ) != 0:
+                raise RuntimeError(
+                    f"fluid_player could not load {midi_path.name}"
+                )
+
+            driver = lib.new_fluid_audio_driver(self._settings, self._synth)
+            if not driver:
+                raise RuntimeError("Failed to restore FluidSynth audio driver.")
+            self._driver = driver
+            return True
+
+        except Exception as exc:
+            # Do not retry destruction after a failed synchronization.
+            if self._driver is None:
+                self._release_player_and_driver()
+            self.status_message.emit(str(exc))
+            return False
 
     def play(self) -> None:
         if self._lib is None or self._midi_path is None:
@@ -263,7 +364,7 @@ class LiveFluidPlayer(QObject):
 
         # Recreate the native player so that a previous
         # stop or seek cannot discard the intended position.
-        if not self._create_player(self._midi_path):
+        if not self._create_player(self._midi_path, reset_state=(target == 0)):
             return
 
         assert self._player is not None
@@ -400,17 +501,28 @@ class LiveFluidPlayer(QObject):
 
     # ── Shutdown ──────────────────────────────────────────────────────────────
 
-    def _teardown_all(self) -> None:
+    def _release_player_and_driver(self) -> None:
+        """Quiesce native rendering before deleting its player."""
         if self._lib is None:
             return
         lib = self._lib
         if self._player is not None:
-            lib.fluid_player_stop(self._player)
-            lib.delete_fluid_player(self._player)
-            self._player = None
+            if lib.fluid_player_stop(self._player) != 0:
+                raise RuntimeError("FluidSynth player stop failed; resources retained.")
+            if lib.fluid_player_join(self._player) != 0:
+                raise RuntimeError("FluidSynth player join failed; resources retained.")
         if self._driver is not None:
             lib.delete_fluid_audio_driver(self._driver)
             self._driver = None
+        if self._player is not None:
+            lib.delete_fluid_player(self._player)
+            self._player = None
+
+    def _teardown_all(self) -> None:
+        if self._lib is None:
+            return
+        lib = self._lib
+        self._release_player_and_driver()
         if self._synth is not None:
             lib.delete_fluid_synth(self._synth)
             self._synth = None
@@ -418,7 +530,10 @@ class LiveFluidPlayer(QObject):
             lib.delete_fluid_settings(self._settings)
             self._settings = None
         self._loaded_sfs = []
+        self._loaded_sf_ids = []
+        self._synth_identity = None
         self._allocated_polyphony = 0
+        self._ladspa_configuration = EffectsConfig()
         self._is_playing = False
         self._is_paused = False
 

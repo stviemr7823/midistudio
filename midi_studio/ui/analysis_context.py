@@ -23,8 +23,11 @@ from midi_studio.engine.lm_review import (
     ReviewError,
     generate_review,
 )
+from midi_studio.engine.briefing_review import review_preparation
 from midi_studio.engine.evidence_store import EvidenceStore
-from midi_studio.engine.theory_pipeline import PIPELINE_VERSION, publish_theory
+from midi_studio.engine.theory_pipeline import (
+    PIPELINE_VERSION, publish_theory, valid_musical_preparation,
+)
 from midi_studio.engine.report_products import (
     export_report_evidence, render_general_summary,
 )
@@ -46,13 +49,14 @@ def default_database():
     return Path(location) / "musical-evidence.sqlite3"
 
 
-def load_analysis_context(path, database, *, include_products=False, include_evidence=False):
+def load_analysis_context(path, database, *, include_products=False, include_evidence=False, force=False):
     """Read the current report; optionally derive both products from its snapshot."""
 
     store = EvidenceStore(database)
 
     analysis_id, reused = publish_theory(
-        store, Path(path)
+        store, Path(path), **({"force": True} if force else {}),
+        **({"include_briefing": True} if include_evidence else {})
     )
 
     # This is an explicitly selected report rather than
@@ -91,7 +95,10 @@ def load_analysis_context(path, database, *, include_products=False, include_evi
 
     warnings = []
     try:
-        summary = render_general_summary(evidence)
+        preparation = evidence.get("musical_preparation")
+        summary = (preparation["summary"] if valid_musical_preparation(
+            preparation, evidence.get("source", {}).get("midi_sha256"))
+            else render_general_summary(evidence))
     except Exception:
         summary = None
         warnings.append("Summary unavailable.")
@@ -110,16 +117,21 @@ class PreparedAnalysis:
     evidence: dict
 
 
-def prepare_analysis(path, database=None):
+def prepare_analysis(path, database=None, *, force=False):
     """Prepare deterministic evidence only; never request an LM review."""
     if database is None:
         database = default_database()
     result = load_analysis_context(
         path, database, include_products=True, include_evidence=True,
+        **({"force": True} if force else {}),
     )
     if len(result) != 6 or not isinstance(result[-1], dict):
         raise RuntimeError("Structured musical evidence unavailable")
-    return PreparedAnalysis(result[:5], result[-1])
+    evidence = result[-1]
+    if not valid_musical_preparation(evidence.get("musical_preparation"),
+                                     evidence.get("source", {}).get("midi_sha256")):
+        raise RuntimeError("Compatible musical preparation unavailable")
+    return PreparedAnalysis(result[:5], evidence)
 
 
 class _ContextWorker(QThread):
@@ -127,12 +139,14 @@ class _ContextWorker(QThread):
 
     products_ready = Signal()
 
-    def __init__(self, path, database, parent=None, *, prepared=None):
+    def __init__(self, path, database, parent=None, *, prepared=None, mode="review"):
         super().__init__(parent)
 
         self.path = Path(path)
         self.database = Path(database)
         self.prepared = prepared
+        self.mode = mode
+        self.refreshed = None
 
         self.result = None
         self.error = None
@@ -144,12 +158,14 @@ class _ContextWorker(QThread):
 
     def run(self):
         try:
-            products = (
-                self.prepared.products if self.prepared is not None
-                else load_analysis_context(
-                    self.path, self.database, include_products=True,
-                )
-            )
+            if self.mode == "rerun":
+                self.refreshed = prepare_analysis(self.path, self.database, force=True)
+                self.prepared = self.refreshed
+            elif self.mode != "review" and self.prepared is None:
+                raise RuntimeError("Prepared analysis unavailable")
+            if self.prepared is None:
+                self.prepared = prepare_analysis(self.path, self.database)
+            products = self.prepared.products
             if len(products) == 2:
                 report, reused = products
             else:
@@ -165,9 +181,21 @@ class _ContextWorker(QThread):
 
         report, _ = self.result
         self.products_ready.emit()
+        if self.mode != "review":
+            return
 
         try:
-            self.review_text = generate_review(report)
+            preparation = self.prepared.evidence.get("musical_preparation")
+            if not valid_musical_preparation(
+                preparation, self.prepared.evidence.get("source", {}).get("midi_sha256")
+            ):
+                self.review_error = "Compatible musical briefing unavailable."
+                return
+            review = review_preparation(preparation, provider=generate_review)
+            if review.origin == "lm":
+                self.review_text = review.text
+            else:
+                self.review_error = review.warning or "Review unavailable."
         except ReviewError as exc:
             self.review_error = str(exc)
         except Exception:
@@ -223,6 +251,7 @@ class AnalysisContextDialog(QDialog):
         *,
         database=None,
         prepared=None,
+        mode="review",
     ):
         super().__init__(parent)
 
@@ -238,6 +267,7 @@ class AnalysisContextDialog(QDialog):
         self.setModal(True)
         self.resize(840, 620)
 
+        self.mode = mode
         self._busy = True
         self._report_text = None
         self._detail_text = None
@@ -250,7 +280,8 @@ class AnalysisContextDialog(QDialog):
         layout.addWidget(self.source_label)
 
         self.status_label = QLabel(
-            "Preparing analysis and musical review..."
+            "Re-running deterministic analysis…" if mode == "rerun" else
+            "Preparing musical review…" if mode == "review" else "Loading prepared report…"
         )
 
         self.status_label.setWordWrap(True)
@@ -300,11 +331,14 @@ class AnalysisContextDialog(QDialog):
         layout.addLayout(buttons)
         self.tabs.currentChanged.connect(self._update_copy_state)
 
+        if mode != "review":
+            self.tabs.setCurrentIndex(2 if mode in ("detail", "rerun") else 1)
+            self.text.setPlainText("Select Musical Review from the Analysis menu to request an LM review.")
         self.worker = _ContextWorker(
             self.path,
             self.database,
             self,
-            prepared=prepared,
+            prepared=prepared, mode=mode,
         )
 
         self.worker.products_ready.connect(self._analysis_ready)
@@ -330,7 +364,7 @@ class AnalysisContextDialog(QDialog):
         self.detail_view.setPlainText(self._detail_text)
         self.export_btn.setEnabled(self._json_text is not None)
         self._update_copy_state()
-        if self._busy:
+        if self._busy and self.mode == "review":
             self.status_label.setText(
                 ("Analysis complete. Preparing musical review... "
                  + self.worker.products_warning).strip()
@@ -354,6 +388,11 @@ class AnalysisContextDialog(QDialog):
 
         self._analysis_ready()
         text, reused = self.worker.result
+        if self.mode != "review":
+            self.status_label.setText(("Deterministic analysis complete." if self.mode == "rerun" else
+                                       "Prepared analysis.") + " " + self.worker.products_warning)
+            self._update_copy_state()
+            return
 
         if self.worker.review_text is not None:
             self._report_text = self.worker.review_text

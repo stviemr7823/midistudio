@@ -68,6 +68,7 @@ def generate_review(
     config_path: Path = PACKAGE / "models.json",
     env_path: Path = PROJECT / ".env",
     boot_path: Path = PACKAGE / "data" / "review_boot.txt",
+    instructions: str | None = None,
 ) -> str:
     """Send one analytical report and return its musical review."""
 
@@ -87,7 +88,7 @@ def generate_review(
         key_name = config["api_key_env"]
         timeout = float(config["timeout"])
         options = config.get("options", {})
-        boot = boot_path.read_text(encoding="utf-8")
+        boot = boot_path.read_text(encoding="utf-8") if instructions is None else instructions
 
         if not all(
             isinstance(v, str) and v.strip()

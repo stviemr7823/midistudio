@@ -111,8 +111,8 @@ class TransportPresentationTests(unittest.TestCase):
         control.setCurrentText("Free Camera")
 
         self.assertEqual(modes, ["Free Camera"])
-        self.assertEqual(tabs.tab_bar.count(), 2)
-        self.assertEqual(tabs.stack.count(), 3)
+        self.assertEqual(tabs.tab_bar.count(), 4)
+        self.assertEqual(tabs.stack.count(), 5)
 
     def test_contextual_viewport_modes(self):
         tabs = TabbedViewport3D(QWidget())
@@ -126,10 +126,10 @@ class TransportPresentationTests(unittest.TestCase):
         modes = []
         tabs.view_mode_changed.connect(modes.append)
 
-        self.assertEqual(tabs.tab_bar.count(), 2)
+        self.assertEqual(tabs.tab_bar.count(), 4)
         self.assertEqual(tabs.tab_bar.tabText(0), "Velocity")
         self.assertEqual(tabs.tab_bar.tabText(1), "Pitch")
-        self.assertEqual(tabs.stack.count(), 3)
+        self.assertEqual(tabs.stack.count(), 5)
 
         self.assertEqual(tabs.stack.currentIndex(), 0)
         self.assertFalse(camera.isHidden())
@@ -137,9 +137,13 @@ class TransportPresentationTests(unittest.TestCase):
 
         tabs.tab_bar.setCurrentIndex(1)
 
-        self.assertEqual(tabs.stack.currentIndex(), 1)
+        self.assertEqual(tabs.stack.currentIndex(), 2)
         self.assertTrue(camera.isHidden())
         self.assertFalse(tabs.pitch_mode_combo.isHidden())
+        self.assertEqual(modes[-1], "melodic_runs")
+
+        tabs.pitch_mode_combo.setCurrentIndex(0)
+        self.assertEqual(tabs.stack.currentIndex(), 1)
         self.assertEqual(modes[-1], "pitch_contour")
 
         tabs.pitch_mode_combo.setCurrentIndex(1)
@@ -169,6 +173,85 @@ class TransportPresentationTests(unittest.TestCase):
         tabs.set_view_mode("Velocity")
         self.assertEqual(tabs.stack.currentIndex(), 0)
 
+
+    def test_rhythm_tab_preserves_context(self):
+        tabs = TabbedViewport3D(QWidget())
+        self.addCleanup(tabs.close)
+        camera = self.bar.cam_combo
+        tabs.install_camera_control(camera)
+        modes = []
+        tabs.view_mode_changed.connect(modes.append)
+        tabs.set_view_mode("Melodic Runs")
+        tabs.set_view_mode("Rhythm")
+        self.assertEqual(tabs.tab_bar.tabText(2), "Rhythm")
+        self.assertIs(tabs.stack.currentWidget(), tabs.rhythm_view)
+        self.assertTrue(camera.isHidden())
+        self.assertTrue(tabs.pitch_mode_combo.isHidden())
+        self.assertEqual(modes[-1], "rhythm")
+        tabs.tab_bar.setCurrentIndex(1)
+        self.assertEqual(tabs.stack.currentIndex(), 2)
+
+    def test_rhythm_receives_shared_state(self):
+        from unittest.mock import patch
+        tabs = TabbedViewport3D(QWidget())
+        self.addCleanup(tabs.close)
+        rhythm = tabs.rhythm_view
+        with patch.object(rhythm, "set_document") as document:
+            tabs.set_document(None)
+            document.assert_called_once_with(None)
+        tabs.set_playhead(2.5, playing=True)
+        self.assertEqual(rhythm._playhead, 2.5)
+        visible = [True] * 16
+        visible[9] = False
+        tabs.set_channel_mix(visible, [False]*16, [False]*16)
+        self.assertEqual(rhythm._visible, visible)
+        tabs.set_view_mode("rhythm")
+        self.assertEqual(rhythm._playhead, 2.5)
+
+
+
+    def test_harmony_tab_preserves_context(self):
+        tabs = TabbedViewport3D(QWidget())
+        self.addCleanup(tabs.close)
+        camera = self.bar.cam_combo
+        tabs.install_camera_control(camera)
+        modes = []
+        tabs.view_mode_changed.connect(modes.append)
+        tabs.set_view_mode("Harmony")
+        self.assertEqual(tabs.tab_bar.tabText(3), "Harmony")
+        self.assertIs(tabs.stack.currentWidget(), tabs.harmony_view)
+        self.assertTrue(tabs.harmony_view._active)
+        self.assertTrue(camera.isHidden())
+        self.assertTrue(tabs.pitch_mode_combo.isHidden())
+        self.assertEqual(modes[-1], "harmony")
+        tabs.set_view_mode("Pitch")
+        self.assertFalse(tabs.harmony_view._active)
+        self.assertEqual(tabs.stack.currentIndex(), 1)
+        tabs.set_view_mode("Melodic Runs")
+        tabs.set_view_mode("Rhythm")
+        self.assertIs(tabs.stack.currentWidget(), tabs.rhythm_view)
+        tabs.set_view_mode("harmony")
+        tabs.tab_bar.setCurrentIndex(1)
+        self.assertEqual(tabs.stack.currentIndex(), 2)
+
+    def test_harmony_receives_shared_state_and_refresh(self):
+        from unittest.mock import patch
+        tabs = TabbedViewport3D(QWidget())
+        self.addCleanup(tabs.close)
+        harmony = tabs.harmony_view
+        with patch.object(harmony, "set_document") as document:
+            tabs.set_document(None)
+            document.assert_called_once_with(None)
+        tabs.set_playhead(2.5, playing=True)
+        visible = [True] * 16
+        visible[1] = False
+        tabs.set_channel_mix(visible, [False]*16, [False]*16)
+        self.assertEqual(harmony._visible, tuple(visible))
+        with patch.object(harmony, "refresh_annotations") as refresh:
+            tabs.refresh_harmony_annotations()
+            refresh.assert_called_once_with()
+        tabs.set_view_mode("Harmony")
+        self.assertEqual(harmony._playhead, 2.5)
 
 
 if __name__ == "__main__":

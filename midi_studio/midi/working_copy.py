@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import os
 import tempfile
+import stat
+from dataclasses import dataclass
 
 from pathlib import Path
 from typing import Callable
@@ -39,6 +41,40 @@ def _atomic_write(path: Path, content: bytes) -> None:
 
     finally:
         candidate.unlink(missing_ok=True)
+
+
+@dataclass(frozen=True)
+class SavePlan:
+    """Destination observation for a single save confirmation."""
+
+    target: Path
+    observed: tuple[int, int, int, int, int, int, str] | None
+    revision: int
+    fingerprint: str
+    source: Path
+    externally_changed: bool
+
+    @property
+    def requires_overwrite(self) -> bool:
+        return self.observed is not None
+
+
+def _observe_target(path: Path):
+    """Reject nonregular files, including symbolic links."""
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError("Save destination must be a regular file")
+    digest = _digest(path)
+    after = path.lstat()
+    def identity(value):
+        return (value.st_dev, value.st_ino, value.st_size,
+                value.st_mtime_ns, value.st_ctime_ns, value.st_mode)
+    if identity(before) != identity(after):
+        raise RuntimeError("Save destination changed during inspection")
+    return (*identity(after), digest)
 
 
 class WorkingMidi:
@@ -91,6 +127,13 @@ class WorkingMidi:
 
             self._working_path.write_bytes(content)
             self._original_digest = _digest(self._original_path)
+            self._initial_source_path = self._source_path
+            self._saved_content = content
+            self._saved_digest = self._original_digest
+            self._saved_target_state = _observe_target(self._source_path)
+            if (self._saved_target_state is None or
+                    self._saved_target_state[-1] != self._saved_digest):
+                raise RuntimeError("MIDI source changed during opening")
 
         except BaseException:
             self.close()
@@ -105,6 +148,10 @@ class WorkingMidi:
         return self._source_path
 
     @property
+    def initial_source_path(self) -> Path:
+        return self._initial_source_path
+
+    @property
     def working_path(self) -> Path:
         self._require_open()
         return self._working_path
@@ -116,7 +163,7 @@ class WorkingMidi:
     @property
     def dirty(self) -> bool:
         self._require_open()
-        return _digest(self._working_path) != self._original_digest
+        return _digest(self._working_path) != self._saved_digest
 
     @property
     def fingerprint(self) -> str:
@@ -163,18 +210,95 @@ class WorkingMidi:
         self._revision += 1
         return True
 
-    def revert(self) -> bool:
-        """Restore the exact initially opened MIDI content."""
+    def revert(self, *, validate: Callable[[Path], None] | None = None) -> bool:
+        """Restore the exact most recently saved MIDI content."""
         self._require_open()
 
-        original = self._original_path.read_bytes()
+        original = self._saved_content
 
         if original == self._working_path.read_bytes():
             return False
 
+        if validate is not None:
+            with tempfile.TemporaryDirectory(dir=self._working_path.parent) as directory:
+                candidate = Path(directory) / "candidate.mid"
+                candidate.write_bytes(original)
+                mido.MidiFile(str(candidate))
+                validate(candidate)
         _atomic_write(self._working_path, original)
         self._revision += 1
 
+        return True
+
+    def plan_save(self, destination: str | Path | None = None) -> SavePlan:
+        """Inspect a destination without writing or granting permission."""
+        self._require_open()
+        target = (self._source_path if destination is None else
+                  Path(destination).expanduser().absolute())
+        target = target.parent.resolve(strict=True) / target.name
+        workspace = Path(self._workspace.name).resolve()
+        if target == workspace or workspace in target.parents:
+            raise ValueError("Cannot save inside document workspace")
+        observed = _observe_target(target)
+        return SavePlan(
+            target, observed, self._revision, self.fingerprint,
+            self._source_path,
+            target == self._source_path and (observed is None or
+                observed != self._saved_target_state),
+        )
+
+    def save(self, plan: SavePlan, *, overwrite: bool = False) -> bool:
+        """Save exact working bytes; require explicit permission to replace.
+
+        Return False for an unchanged current file. A stale plan must be
+        inspected and confirmed again. Serialized application operations only;
+        an external writer can still race the final replacement syscall.
+        """
+        self._require_open()
+        if plan != self.plan_save(plan.target):
+            raise RuntimeError("Save plan is stale; inspect destination again")
+        if (plan.target == self._source_path and not self.dirty
+                and not plan.externally_changed):
+            return False
+        if plan.requires_overwrite and not overwrite:
+            raise FileExistsError("Explicit overwrite confirmation required")
+        content = self._working_path.read_bytes()
+        fd, name = tempfile.mkstemp(prefix=".midistudio-save-",
+                                    suffix=".tmp", dir=plan.target.parent)
+        candidate = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(content)
+                stream.flush()
+                if plan.observed is not None:
+                    os.fchmod(stream.fileno(), stat.S_IMODE(plan.observed[5]) & 0o777)
+                os.fsync(stream.fileno())
+            mido.MidiFile(str(candidate))
+            if candidate.read_bytes() != content:
+                raise RuntimeError("Save candidate content mismatch")
+            if plan != self.plan_save(plan.target):
+                raise RuntimeError("Save plan is stale; inspect destination again")
+            if plan.observed is None:
+                # Atomic no-clobber publication even if a new file appears.
+                os.link(candidate, plan.target)
+                candidate.unlink()
+            else:
+                os.replace(candidate, plan.target)
+            # Publication is the commit point. Do not read the target again
+            # to establish saved content: an external writer may alter it.
+            self._source_path = plan.target
+            self._saved_content = content
+            self._saved_digest = hashlib.sha256(content).hexdigest()
+            # Observe the published file for future external-change warnings.
+            # If it cannot be observed, conservatively treat it as changed.
+            try:
+                observed = _observe_target(plan.target)
+                self._saved_target_state = (observed if observed is not None
+                    and observed[-1] == self._saved_digest else None)
+            except (OSError, ValueError, RuntimeError):
+                self._saved_target_state = None
+        finally:
+            candidate.unlink(missing_ok=True)
         return True
 
     def export(self, destination: str | Path) -> Path:
@@ -183,7 +307,7 @@ class WorkingMidi:
 
         target = Path(destination).expanduser().absolute()
 
-        if target.resolve() == self._source_path:
+        if target.resolve() in (self._source_path, self._initial_source_path):
             raise ValueError("Cannot overwrite original MIDI source")
 
         # Exclusive creation prevents accidental replacement of

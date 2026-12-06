@@ -8,12 +8,16 @@ from bisect import bisect_right
 from collections import Counter, defaultdict
 from fractions import Fraction
 
+from midi_studio.score.musical_terminology import (
+    meter_description, note_value, tempo_description,
+)
+
 PATTERN_LIMIT = 12
 OCCURRENCE_LIMIT = 8
 
 REPRESENTATION = "recurrence-relative_melodic_combined-8"
 REPORT_VERSION = "compact-theory-v4"
-PRESENTATION_VERSION = "mt07.3"
+PRESENTATION_VERSION = "da04.4"
 
 def tick(value):
 
@@ -643,22 +647,65 @@ def measure_label(first, last):
 
 
 def musical_tempo(rate, meters):
-    # The beat is not necessarily the quarter note. Use a nominal
-    # half-note pulse for alla breve; abstain for ambiguous meter.
     if not meters or rate <= 0:
         return ""
-    if all(d == 4 and n in (2, 3, 4) for n, d in meters):
-        beat, bpm = "quarter-note", float(rate)
-    elif meters == [(2, 2)]:
-        beat, bpm = "half-note", float(rate) / 2
-    else:
+    description = tempo_description(rate, meters)
+    if description is None:
         return ""
-    # Local editorial convention, not recovered score markings.
-    bands = [(40, "Grave"), (60, "Largo"), (76, "Adagio"),
-             (108, "Andante"), (120, "Moderato"),
-             (156, "Allegro"), (176, "Vivace")]
-    term = next((label for upper, label in bands if bpm < upper), "Presto")
-    return f"{term}-range ({beat} pulse {bpm:.1f} BPM; suggested terminology)"
+    beat = note_value(description["beat_quarters"], 1)
+    if beat is None:
+        return ""
+    return (f"{description['designation']}-range "
+            f"({beat} = {description['beat_bpm']:.1f}; approximate designation)")
+
+
+def musical_meter(n, d):
+    kind = meter_description(n, d)
+    return f"{kind} meter ({n}/{d})" if kind else f"{n}/{d} (grouping unspecified)"
+
+
+def musical_duration(quarters):
+    if quarters > 0:
+        label = note_value(Fraction(str(quarters)), 1, relative_tolerance=0.05)
+        if label:
+            return label + " in length"
+    return f"{quarters:.2f} quarter-note units (no clear conventional value)"
+
+
+RHYTHMIC_CONTRAST_TERMS = {
+    "attacks_per_beat": "frequency of note attacks",
+    "distinct_positions_per_beat": "frequency of rhythmic onsets",
+    "offbeat_share": "offbeat activity",
+    "mean_sounding_notes": "fullness of sounding texture",
+    "grid_entropy": "variety of rhythmic placements",
+}
+
+
+def rhythmic_contrast_description(features):
+    return ", ".join(RHYTHMIC_CONTRAST_TERMS.get(key, key.replace("_", " "))
+                     for key in sorted(features))
+
+
+def melodic_motion(stepwise, repeated, leaps):
+    """Describe qualified relative frequencies, not inferred voice leading."""
+    for share, label in ((stepwise, "predominantly conjunct motion"),
+                         (leaps, "predominantly disjunct motion"),
+                         (repeated, "predominantly repeated-note motion")):
+        if share >= 0.60:
+            return label
+    return "mixed stepwise, repeated-note and leaping motion"
+
+
+def melodic_direction(ascending, descending, repeated):
+    total = ascending + descending + repeated
+    if total < 8:
+        return "too few melodic intervals to characterize direction"
+    for count, label in ((ascending, "predominantly ascending motion"),
+                         (descending, "predominantly descending motion"),
+                         (repeated, "predominantly repeated-note motion")):
+        if count / total >= 0.60:
+            return label
+    return "mixed melodic directions"
 
 
 def melodic_term(melody, notes):
@@ -730,13 +777,12 @@ def musical_characteristics(evidence):
         if isinstance(v, (int, float)) and 1 <= v <= 127:
             velocities.append(v)
     if overlaps:
-        out.append("Texture: substantial overlapping pitched notes in "
-                   f"{len(overlaps)} of {len(channels)} pitched MIDI channels "
-                   "(at least 25% of each qualifying channel's active duration); "
+        out.append("Texture: overlapping-note writing in "
+                   f"{len(overlaps)} of {len(channels)} instrumental channels; "
                    "independent voices are not established by overlap alone.")
     if velocities:
-        out.append(f"Dynamics evidence: channel mean MIDI velocities "
-                   f"{min(velocities):.1f}–{max(velocities):.1f} (of 127); "
+        out.append(f"Dynamics evidence: average note-attack strengths across instruments "
+                   f"(MIDI velocity {min(velocities):.1f}–{max(velocities):.1f}); "
                    "not acoustic loudness or score dynamic markings.")
     patterns = evidence["recurrence"]["selected_patterns"]
     for p in patterns:
@@ -796,10 +842,10 @@ def melodic_organization_lines(data, channels):
             contour={"arch":"arch-shaped", "valley":"valley-shaped"}.get(row["contour"],row["contour"])
             lines.append(f"- {instrument(channels,row['channel'])} (ch. {row['channel']+1}), "
                          f"attacks in {measure_label(row['start_measure'],row['end_attack_measure'])}: "
-                         f"{row['qualification']}; {row['notes']} notes over {row['span_quarters']:.1f} quarter-note units; "
+                         f"{row['qualification']}; {row['notes']} notes; "
                          f"{contour} contour, compass {pitch_name(row['pitch_min'])}–{pitch_name(row['pitch_max'])}; "
-                         f"{row['stepwise_share']:.0%} stepwise, {row['repeated_share']:.0%} repeated pitches, "
-                         f"{row['leap_share']:.0%} leaps. Median note duration {row['median_note_quarters']:.2f} quarter-note units.")
+                         f"{melodic_motion(row['stepwise_share'], row['repeated_share'], row['leap_share'])}. "
+                         f"Median sounding note duration: {musical_duration(row['median_note_quarters'])}.")
     lines.extend(["", "These are continuing monophonic fragments, not established phrases or principal melodies. Polyphonic and implied lines may be missed; repetitive or rhythmic material may remain among melodic candidates."])
     return lines
 
@@ -809,16 +855,23 @@ def accompaniment_lines(data, channels):
         return []
     lines = ["", "## Accompaniment and figuration", "",
              "Pattern candidates from original MIDI attacks, including lowest/highest attack projections. These projections are not established independent voices or accompaniment roles."]
+    names = {"broken triad": "Broken-triad figuration",
+             "repeated chords": "Repeated chordal figuration",
+             "sustained lower note": "Sustained bass-register figure",
+             "alternating bass and chord": "Alternating bass and chords",
+             "Alberti bass": "Alberti bass", "ostinato": "Ostinato"}
+    views = {"all attacks": "all notes", "lowest attack": "lowest notes at each onset",
+             "highest attack": "highest notes at each onset"}
     for row in data['examples']:
         loc = measure_label(row['start_measure'], row['end_measure'])
-        prefix = f"- {row['kind'].capitalize()}: {instrument(channels,row['channel'])} (ch. {row['channel']+1}), {loc}; {row['view']}. "
+        prefix = f"- {names.get(row['kind'], row['kind'].capitalize())}: {instrument(channels,row['channel'])} (ch. {row['channel']+1}), {loc}; {views.get(row['view'], row['view'])}. "
         if row['kind'] == 'sustained lower note':
             lines.append(prefix + f"{pitch_name(row['pitch'])} sustained beneath at least two higher attacks in the same channel.")
         else:
             def cell_text(cell):
                 return "–".join("/".join(pitch_name(p) for p in attack) for attack in cell)
             cells = "; ".join(cell_text(cell) for cell in row['example_cells'])
-            lines.append(prefix + f"{row['cycles']} cycles, {row['attacks']} attacks; example cells: {cells}; {row['changed_cycles']} cycles differ in pitch content from the initial cell.")
+            lines.append(prefix + f"{row['cycles']} repetitions of the rhythmic or pitch pattern; musical examples: {cells}; {row['changed_cycles']} repetitions vary in pitch content.")
     if not data['examples']:
         lines.append("No qualifying patterns recovered by this method; this does not establish their absence.")
     lines.append("Candidate counts may overlap across projections and pattern types. Repeated chords may include dyads; sustained lower notes are not necessarily pedal points. Timing tolerance may merge nearby attacks. Musical function remains unverified.")
@@ -861,17 +914,16 @@ def expressive_characteristics_lines(data, channels):
         detail = (f"; range {row['minimum']:.1f}–{row['maximum']:.1f}, returning near initial rate"
                   if row['returned_near_initial'] else
                   f"; range {row['minimum']:.1f}–{row['maximum']:.1f}")
-        out.append(f"- {measure_label(row['start_bar'],row['end_bar'])}: discrete tempo passage, "
+        out.append(f"- {measure_label(row['start_bar'],row['end_bar'])}: sudden changes of tempo, "
                    f"{row['initial']:.1f} to {row['final']:.1f} quarter-note BPM{detail} "
                    f"({row['event_count']} abrupt changes).")
     for key in ('dynamic_trends','dynamic_contrasts'):
         for row in data[key]:
             term = ('Dynamic contrast' if key == 'dynamic_contrasts' else
-                    'Crescendo candidate' if row['direction'] == 'rising' else 'Diminuendo candidate')
+                    'Crescendo-like dynamic development' if row['direction'] == 'rising' else 'Diminuendo-like dynamic development')
             out.append(f"- {measure_label(row['start'],row['end'])}, "
                        f"{instrument(channels,int(row['channel']))} (channel {int(row['channel'])+1}): "
-                       f"{term}; mean attack velocity {row['initial']:.1f} to {row['final']:.1f}; "
-                       f"attack density {row['density_min']:.1f}–{row['density_max']:.1f} per quarter note.")
+                       f"{term} (average MIDI velocity {row['initial']:.1f} to {row['final']:.1f}).")
     if not out:
         return []
     return ["", "## Expressive characteristics", "",
@@ -908,11 +960,11 @@ def articulation_characteristics_lines(data, channels):
             prefix = f"- {measure_label(*row['measures'])}, {instrument(channels,ch)} (channel {ch+1}): "
             kind = row['kind']
             if key in ('detached','sustained','connected'):
-                detail = f"{labels[kind]} articulation; {row['interval_count']} intervals, mean duration {100*row['mean_ratio']:.1f}% of attack spacing."
+                detail = f"{labels[kind]} articulation across {row['interval_count']} successive note intervals (mean MIDI note length {100*row['mean_ratio']:.1f}% of onset spacing)."
             elif key == 'local_accent':
-                detail = f"Local accent candidate; attack velocity {row['velocity']} versus surrounding median {row['neighbor_median']:.1f}."
+                detail = f"Local accent candidate: stronger note attack than surrounding notes (MIDI velocity {row['velocity']} versus {row['neighbor_median']:.1f})."
             else:
-                detail = f"{labels[kind]}; MIDI pitches {', '.join(map(str,row['pitches']))}, span {row['span_seconds']:.3f} s."
+                detail = f"{labels[kind]}; notes {'–'.join(pitch_name(p) for p in row['pitches'])}, span {row['span_seconds']:.3f} s."
             out.append(prefix+detail)
     if not any(data['selected'].values()):
         out.append("No representative candidates qualified in the eligible material; this does not establish absence of articulation or ornaments.")
@@ -975,32 +1027,29 @@ def render_theory_report(evidence):
         evidence["source"]["ticks_per_beat"],
     )
 
+    meters = sorted({tuple(row["meter"]) for row in compact_measures})
+    if tempo:
+        terminology = musical_tempo(tempo["prevailing"], meters)
+        if terminology:
+            lines.append("Musical tempo: " + terminology + ".")
+
     if tempo:
         lines.append(
-            f"Prevailing tempo: {tempo['prevailing']:.1f} "
+            f"MIDI tempo evidence: prevailing rate {tempo['prevailing']:.1f} "
             "quarter notes/minute "
             "(score-duration-weighted median); "
             f"observed range {tempo['minimum']:.1f}–"
             f"{tempo['maximum']:.1f}."
         )
 
-    meters = sorted({
-        tuple(row["meter"])
-        for row in compact_measures
-    })
-
     lines.append(
         "Meters: "
         + ", ".join(
-            f"{a}/{b}" for a,b in meters
+            musical_meter(a,b) for a,b in meters
         )
         + "."
     )
 
-    if tempo:
-        terminology = musical_tempo(tempo["prevailing"], meters)
-        if terminology:
-            lines.append("Musical tempo: " + terminology + ".")
 
     qualifications = musical_characteristics(evidence)
     if qualifications:
@@ -1028,7 +1077,7 @@ def render_theory_report(evidence):
         if not channel["is_percussion"]:
 
             text += (
-                f"; range "
+                f"; compass "
                 f"{pitch_name(channel['pitch_min'])}–"
                 f"{pitch_name(channel['pitch_max'])}"
             )
@@ -1039,17 +1088,6 @@ def render_theory_report(evidence):
 
             term = melodic_term(melody, channel["note_count"])
             text += "; " + term
-            if count:
-                step = melody.get("stepwise_count",0)
-                repeat = melody.get("repeated_count",0)
-                leap = melody.get("leap_count",0)
-                detail = (f"{step/count:.0%} stepwise, "
-                          f"{repeat/count:.0%} repetitions, "
-                          f"{leap/count:.0%} leaps")
-                if term.startswith("insufficient"):
-                    text += f" (limited sample: {detail})"
-                else:
-                    text += f" ({detail})"
 
         lines.append(text+".")
 
@@ -1209,17 +1247,15 @@ def render_theory_report(evidence):
                 if int(interval)<0
             )
 
-            repeated = intervals.get("0",0)
+            repeated = sum(n for interval,n in intervals.items() if int(interval)==0)
 
             total = ascending+descending+repeated
 
             if total:
 
                 lines.append(
-                    f"Measured melodic motion: "
-                    f"{ascending/total:.0%} ascending, "
-                    f"{descending/total:.0%} descending, "
-                    f"{repeated/total:.0%} repeated."
+                    "Extracted melodic lines: "
+                    + melodic_direction(ascending, descending, repeated) + "."
                 )
 
         elif pitched_count:
@@ -1288,10 +1324,7 @@ def render_theory_report(evidence):
             lines.append(
                 f"Rhythmic contrast, m. {item['start']}–"
                 f"{item['end']}: "
-                + ", ".join(
-                    key.replace("_", " ")
-                    for key in sorted(item["features"])
-                )
+                + rhythmic_contrast_description(item["features"])
                 + " differs from comparison passages."
             )
 
@@ -1599,4 +1632,6 @@ def recover_report_evidence(records_iter):
     ranked = sorted(findings, key=lambda p:({'error':0,'warning':1,'info':2}.get(p['severity'],9),p['bar_start'],p['channel']))
     extra['playability'] = {'count':len(findings), 'examples':ranked[:12]}
     e['additional_theory'] = extra
+    if 'musical-preparation' in records:
+        e['musical_preparation'] = records['musical-preparation']
     return e

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import os
+import sys
+import json
 import shlex
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Optional
 
@@ -58,6 +60,7 @@ class _QueuedJob:
     fs_args: list[str]
     final_path: str
     render_path: str
+    worker_spec: Optional[str] = None
 
 
 class BatchRenderRunner(QObject):
@@ -100,12 +103,13 @@ class BatchRenderRunner(QObject):
         opts: RenderOptions,
         interp_file: Optional[str] = None,
         default_output_dir: Optional[str] = None,
+        output_stem: Optional[str] = None,
     ) -> tuple[list[str], str, str]:
         """Return (fluidsynth_args, final_output_path, render_target_path)."""
         is_mp3 = opts.file_type == "mp3"
         ext = "mp3" if is_mp3 else FILE_TYPES[opts.file_type]
         out_dir = opts.out_dir.strip() or default_output_dir or str(Path(midi_path).parent)
-        final = str(Path(out_dir) / f"{Path(midi_path).stem}{opts.suffix.strip()}.{ext}")
+        final = str(Path(out_dir) / f"{output_stem or Path(midi_path).stem}{opts.suffix.strip()}.{ext}")
         render = final
 
         ftype = opts.file_type
@@ -180,7 +184,7 @@ class BatchRenderRunner(QObject):
         if encoder_kind == "ffmpeg":
             q = ["-q:a", str(val)] if mode == "vbr" else ["-b:a", f"{val}k"]
             return encoder_path, [
-                "-y", "-hide_banner", "-loglevel", "error",
+                "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
                 "-i", src_wav,
                 "-codec:a", "libmp3lame",
                 *q,
@@ -193,6 +197,11 @@ class BatchRenderRunner(QObject):
         if self._active_doc is not None and self.active_source_path is not None:
             if Path(midi_path).resolve() == Path(self._active_doc.filepath).resolve():
                 return str(self.active_source_path.parent)
+        return None
+
+    def _output_stem(self, midi_path: str) -> Optional[str]:
+        if self._default_output_dir(midi_path) is not None:
+            return self.active_source_path.stem
         return None
 
     def _capacity_config(self, midi_path, synth):
@@ -216,8 +225,13 @@ class BatchRenderRunner(QObject):
         args, final, render = self.build_args(
             midi_path, effective, opts, interp_file=None,
             default_output_dir=self._default_output_dir(midi_path),
+            output_stem=self._output_stem(midi_path),
         )
-        lines = ["$ fluidsynth " + shlex.join(args)]
+        effects = opts.effects
+        if effects and (effects.chain or effects.reverb):
+            lines = ["Native LADSPA worker (saved acoustic configuration); target: " + render]
+        else:
+            lines = ["$ fluidsynth " + shlex.join(args)]
         if render != final:
             prog, cargs = self.build_mp3_command(render, final, opts.mp3_quality_label)
             lines.append(f"$ {Path(prog).name} " + shlex.join(cargs))
@@ -252,16 +266,52 @@ class BatchRenderRunner(QObject):
             self.log_line.emit(f"Cannot inspect MIDI for rendering: {exc}")
             return False
 
-        interp_file = self._make_interp_file(opts.interp_label)
+        effects = opts.effects
+        processed = bool(effects and (effects.chain or effects.reverb))
+        if processed:
+            from midi_studio.playback.fluid_ladspa import discover
+            try:
+                effects.resolved(synth.sample_rate)
+                paths = discover()
+                for key in (*effects.chain, effects.reverb):
+                    if key and not paths.get(key):
+                        raise RuntimeError(f"Missing audio effects plugin: {key}")
+                if opts.extra_args.strip():
+                    raise ValueError("Extra CLI arguments are not supported for LADSPA rendering.")
+            except Exception as exc:
+                self.log_line.emit(str(exc))
+                return False
+        interp_file = self._make_interp_file(opts.interp_label) if not processed else None
         self._active_options = opts
         self._fs_bin = fs_bin
         self._queue = [
             _QueuedJob(m, *self.build_args(
                 m, effective, opts, interp_file,
                 default_output_dir=self._default_output_dir(m),
+                output_stem=self._output_stem(m),
             ))
             for m, effective in zip(midi_paths, capacities)
         ]
+        if processed:
+            try:
+                for job, effective in zip(self._queue, capacities):
+                    args = job.fs_args
+                    target = Path(job.render_path)
+                    fd, staging = tempfile.mkstemp(prefix=".midistudio-", suffix=target.suffix, dir=target.parent)
+                    os.close(fd)
+                    self._tmpfiles.append(staging)
+                    spec = dict(midi=job.midi_path, synth=asdict(effective), effects=effects.to_dict(),
+                                output=str(target), temporary=staging, type=args[args.index("-T")+1],
+                                format=args[args.index("-O")+1], endian=args[args.index("-E")+1],
+                                interp=INTERP.get(opts.interp_label))
+                    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+                        self._tmpfiles.append(f.name)
+                        json.dump(spec, f)
+                        job.worker_spec = f.name
+            except Exception as exc:
+                self._queue.clear()
+                self._finish(f"Cannot prepare LADSPA render: {exc}")
+                return False
         for m, effective in zip(midi_paths, capacities):
             self.log_line.emit(f"{Path(m).name}: render voice capacity {effective.polyphony}")
         self._total = len(self._queue)
@@ -332,8 +382,8 @@ class BatchRenderRunner(QObject):
         self.log_line.emit(f"\n== {Path(job.midi_path).name} -> {job.final_path}")
         self._cur_temp = job.render_path if job.render_path != job.final_path else None
         self._run_process(
-            self._fs_bin,
-            job.fs_args,
+            sys.executable if job.worker_spec else self._fs_bin,
+            ["-u", "-m", "midi_studio.render.ladspa_worker", job.worker_spec] if job.worker_spec else job.fs_args,
             lambda code: self._on_rendered(code, job),
         )
 
@@ -379,22 +429,11 @@ class BatchRenderRunner(QObject):
         if success and self._active_options is not None and self._active_options.file_type == "wav":
             wav_file = Path(job.final_path)
             if wav_file.is_file():
-                # Populate dry WAV cache entry if configured
-                if self.dry_wav_cache is not None:
-                    key = self.dry_wav_cache.make_key(
-                        midi_path=Path(job.midi_path),
-                        soundfonts=(),
-                        sample_rate=44100,
-                        channels=2,
-                        extra_params={"rendered_from_batch": True},
-                    )
-                    cached_dry = self.dry_wav_cache.path_for_key(key)
-                    if not cached_dry.exists():
-                        try:
-                            shutil.copy2(wav_file, cached_dry)
-                        except OSError:
-                            pass
-                self.analyze_rendered_wav(job.midi_path, wav_file)
+                # Exported audio is not an analytical dry-render cache entry.
+                try:
+                    self.analyze_rendered_wav(job.midi_path, wav_file)
+                except Exception as exc:
+                    self.log_line.emit(f"WAV diagnostics unavailable: {type(exc).__name__}: {exc}")
         self._completed += 1
         self.progress_changed.emit(self._completed, self._total)
         self.job_finished.emit(job.midi_path, success)
