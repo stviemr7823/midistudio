@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 from typing import Optional
 
 from PySide6.QtCore import QObject, QSettings, Qt, QThread, QTimer, Signal, Slot
@@ -37,6 +38,9 @@ from midi_studio.midi.patch_edit import substitute_program
 from midi_studio.midi.metadata import read_metadata, update_metadata
 from midi_studio.ui.metadata_dialog import MetadataDialog
 from midi_studio.audio.polyphony import capacity_config
+from midi_studio.audio.patch_assignments import PatchAssignments, canonical_path
+from midi_studio.ui.patch_dialog import PatchDialog
+from midi_studio.audio.patch_storage import (load_assignments, save_assignments, missing_soundfonts, patch_path)
 from midi_studio.playback.live_player import LiveFluidPlayer
 from midi_studio.platform_env import find_fluidsynth_cli, find_mp3_encoder, install_hint
 from midi_studio.render.batch_runner import BatchRenderRunner
@@ -57,6 +61,15 @@ from midi_studio.ui.analyzed_files import remember_analyzed_file
 
 
 ACTIVE_RENDER_ENTRY = "Active composition"
+
+
+def explicit_playback_config(config, assignments):
+    """Load extra libraries first; preserve default stack priority."""
+    defaults = tuple(dict.fromkeys(canonical_path(p) for p in config.soundfonts))
+    if not defaults:
+        raise ValueError("Select a default playback SoundFont first.")
+    extra = tuple(p for p in assignments.required_soundfonts() if p not in defaults)
+    return replace(config, soundfonts=list(extra + defaults))
 
 
 class _PreparationDialog(QDialog):
@@ -117,6 +130,9 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("midi_studio", "midi_studio")
         self.active_midi_path: Optional[Path] = None
         self.active_doc: Optional[MidiDocument] = None
+        self._patch_assignments = PatchAssignments()
+        self._saved_patch_assignments = PatchAssignments()
+        self._patch_labels = {}
         self._working_midi: Optional[WorkingMidi] = None
         self._pending_working_midi: Optional[WorkingMidi] = None
         self.sf_stack: SoundFontStack = SoundFontStack()
@@ -472,6 +488,7 @@ class MainWindow(QMainWindow):
 
         self.channel_panel.mix_state_changed.connect(self._on_mix_state_changed)
         self.channel_panel.patch_requested.connect(self._apply_patch)
+        self.channel_panel.soundfont_patch_requested.connect(self._assign_soundfont_patch)
 
         self.transport.play_pause_clicked.connect(self._toggle_play_pause)
         self.transport.stop_clicked.connect(self._stop_playback)
@@ -664,11 +681,13 @@ class MainWindow(QMainWindow):
         path = path.absolute()
 
         try:
+            pending_assignments = load_assignments(path)
             pending = WorkingMidi(path)
         except Exception as exc:
             self._on_midi_load_failed(str(exc))
             return
 
+        self._pending_patch_assignments = pending_assignments
         self._pending_working_midi = pending
         self._stop_playback()
         self.analyze_composition_act.setEnabled(False)
@@ -730,12 +749,18 @@ class MainWindow(QMainWindow):
         self._pending_working_midi = None
 
         self.active_doc = doc
+        self._patch_assignments = getattr(self, "_pending_patch_assignments", PatchAssignments())
+        self._saved_patch_assignments = self._patch_assignments
+        MainWindow._restore_patch_labels(self)
         doc.display_path = pending.source_path
         self.active_midi_path = pending.working_path
         self.batch_runner.active_source_path = pending.source_path
         self._acoustic_diagnostics = []
         self.batch_runner.set_active_document(self.active_doc)
         self.setWindowTitle(f"MIDI Studio — {doc.filepath.name}")
+        missing = missing_soundfonts(self._patch_assignments)
+        if missing:
+            QMessageBox.warning(self, "Missing SoundFonts", "Saved patch assignments retained; playback may be unavailable:\n" + "\n".join(missing))
         self.channel_panel.reset_toggles()
         self.channel_panel.set_document(doc)
         self.analysis_panel.set_document(doc)
@@ -843,7 +868,17 @@ class MainWindow(QMainWindow):
             self.log.appendPlainText(f"Invalid Audio Effects configuration: {exc}. Restore standard synthesis in Audio Effects.")
             ok = False
         else:
-            ok = self.live_player.load_midi(doc.filepath, config, effects)
+            assignments = getattr(self, "_patch_assignments", PatchAssignments())
+            if assignments.entries:
+                try:
+                    config = explicit_playback_config(config, assignments)
+                    ok = self.live_player.load_midi(
+                        doc.filepath, config, effects, assignments=assignments)
+                except ValueError as exc:
+                    self.log.appendPlainText(str(exc))
+                    ok = False
+            else:
+                ok = self.live_player.load_midi(doc.filepath, config, effects)
         self.transport.set_enabled_state(ok)
         self.play_pause_act.setEnabled(ok)
         self.stop_act.setEnabled(ok)
@@ -1528,7 +1563,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(
             f"MIDI Studio — {owner.source_path.name}"
-            + (" *" if owner.dirty else "")
+            + (" *" if owner.dirty or MainWindow._patch_dirty(self) else "")
         )
 
         playback_ready = self._prepare_live_playback(doc)
@@ -1636,6 +1671,26 @@ class MainWindow(QMainWindow):
             ),
         )
 
+    def _patch_dirty(self):
+        return (getattr(self, "_patch_assignments", PatchAssignments()) !=
+                getattr(self, "_saved_patch_assignments", PatchAssignments()))
+
+    def _restore_patch_labels(self):
+        from midi_studio.audio.sf_inspect import inspect_bank
+        self._patch_labels = {}
+        cache = {}
+        for a in self._patch_assignments.entries:
+            if a.soundfont not in cache:
+                try:
+                    cache[a.soundfont] = inspect_bank(a.soundfont)
+                except Exception:
+                    cache[a.soundfont] = []
+            name = next((p.name for p in cache[a.soundfont]
+                         if p.bank == a.bank and p.program == a.program),
+                        f"Bank {a.bank}, Program {a.program}")
+            self._patch_labels[a.channel] = (name, f"{name}\n{a.soundfont}\nBank {a.bank}, Program {a.program}")
+        self.channel_panel.set_patch_labels(self._patch_labels)
+
     def _save_midi_as(self) -> bool:
         if not self._patch_allowed():
             return False
@@ -1661,9 +1716,21 @@ class MainWindow(QMainWindow):
         owner = self._working_midi
         try:
             plan = owner.plan_save(destination)
+            patch_dirty = MainWindow._patch_dirty(self)
             if (plan.target == owner.source_path and not owner.dirty
                     and not plan.externally_changed):
+                if patch_dirty:
+                    save_assignments(owner.source_path, self._patch_assignments)
+                    self._saved_patch_assignments = self._patch_assignments
+                    self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}")
                 return True
+            if plan.target != owner.source_path and patch_path(plan.target).exists():
+                answer = QMessageBox.question(self, "Replace patch configuration",
+                    f"Replace the saved patch configuration for {plan.target.name}?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                    QMessageBox.StandardButton.Cancel)
+                if answer != QMessageBox.StandardButton.Yes:
+                    return False
             if plan.requires_overwrite or plan.externally_changed:
                 warning = ("The destination has changed externally.\n\n"
                            if plan.externally_changed else "")
@@ -1692,6 +1759,16 @@ class MainWindow(QMainWindow):
         self.analysis_panel.set_document(doc)
         self._remember_midi(owner.source_path)
         self.log.appendPlainText(f"Saved MIDI: {owner.source_path}")
+        try:
+            assignments = getattr(self, "_patch_assignments", PatchAssignments())
+            save_assignments(owner.source_path, assignments)
+            self._saved_patch_assignments = assignments
+        except Exception as exc:
+            # MIDI was already saved; retain a dirty patch state for retry.
+            self._saved_patch_assignments = None
+            self.setWindowTitle(f"MIDI Studio — {owner.source_path.name} *")
+            QMessageBox.warning(self, "Partial save", f"MIDI saved, but patch configuration was not saved:\n{exc}")
+            return False
         return True
 
     def _revert_midi(self) -> bool:
@@ -1700,6 +1777,7 @@ class MainWindow(QMainWindow):
         owner = self._working_midi
         if (
             not owner.dirty
+            and not MainWindow._patch_dirty(self)
             and not owner.can_undo
             and not owner.can_redo
         ):
@@ -1710,7 +1788,7 @@ class MainWindow(QMainWindow):
         prompt = (
             "Discard unsaved changes, restore the last saved "
             "composition, and clear editing history?"
-            if owner.dirty
+            if owner.dirty or MainWindow._patch_dirty(self)
             else "Clear the retained editing history?"
         )
 
@@ -1735,11 +1813,21 @@ class MainWindow(QMainWindow):
             candidate_doc.brief_text = to_brief(candidate_doc)
 
         try:
+            restored_patches = load_assignments(owner.source_path)
             changed = owner.revert(validate=validate)
         except Exception as exc:
             QMessageBox.warning(self, "Revert to Saved", str(exc))
             return False
+        patch_changed = restored_patches != getattr(self, "_patch_assignments", PatchAssignments())
+        self._patch_assignments = restored_patches
+        self._saved_patch_assignments = restored_patches
+        if patch_changed:
+            MainWindow._restore_patch_labels(self)
         if not changed:
+            if patch_changed:
+                self._prepare_live_playback(self.active_doc)
+                self.channel_panel.set_document(self.active_doc)
+                self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}")
             self._update_patch_controls()
             return True
 
@@ -1756,7 +1844,7 @@ class MainWindow(QMainWindow):
 
     def _confirm_discard_edits(self) -> bool:
         owner = self._working_midi
-        if owner is None or not owner.dirty:
+        if owner is None or (not owner.dirty and not MainWindow._patch_dirty(self)):
             return True
         revision = owner.revision
         answer = QMessageBox.question(
@@ -1775,7 +1863,54 @@ class MainWindow(QMainWindow):
         if self.live_player.is_playing or self.live_player.is_paused:
             self._stop_playback()
         return bool(self._save_midi() and self._working_midi is owner
-                    and not owner.dirty)
+                    and not owner.dirty and not MainWindow._patch_dirty(self))
+
+    @Slot(int)
+    def _assign_soundfont_patch(self, channel: int) -> None:
+        if not self._patch_allowed() or channel not in self.active_doc.channels:
+            return
+        owner = self._working_midi
+        previous = self._patch_assignments
+        dialog = PatchDialog(
+            channel, self.render_tabs.soundfont_library,
+            previous.get(channel), self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        if not self._patch_allowed() or self._working_midi is not owner:
+            return
+        selected = dialog.assignment()
+        candidate = (previous.clear(channel) if selected is None
+                     else previous.assign(selected))
+        if candidate == previous:
+            return
+        tick = self.live_player.current_tick()
+        self._patch_assignments = candidate
+        if not self._prepare_live_playback(self.active_doc):
+            self._patch_assignments = previous
+            restored = self._prepare_live_playback(self.active_doc)
+            if restored:
+                self._seek_playback(min(self.active_doc.duration_seconds,
+                    max(0.0, tick_to_seconds(tick, self.active_doc.tempo_map,
+                                             self.active_doc.ticks_per_beat))))
+            QMessageBox.warning(self, "Assign Patch",
+                "Patch could not be loaded. Previous assignment retained."
+                if restored else "Patch could not be loaded; previous playback could not be restored. See Log.")
+            self._update_patch_controls()
+            return
+        if selected is None:
+            self._patch_labels.pop(channel, None)
+        else:
+            name = dialog.instrument.currentText().split(" — ", 1)[-1]
+            self._patch_labels[channel] = (name,
+                f"{name}\n{selected.soundfont}\nBank {selected.bank}, Program {selected.program}")
+        self.channel_panel.set_patch_labels(self._patch_labels)
+        self.channel_panel.set_document(self.active_doc)
+        self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}"
+                            + (" *" if owner.dirty or MainWindow._patch_dirty(self) else ""))
+        self._seek_playback(min(self.active_doc.duration_seconds,
+            max(0.0, tick_to_seconds(tick, self.active_doc.tempo_map,
+                                     self.active_doc.ticks_per_beat))))
+        self._update_patch_controls()
 
     @Slot(int, int)
     def _apply_patch(self, channel: int, program: int) -> None:
@@ -2087,6 +2222,13 @@ class MainWindow(QMainWindow):
                 "Add at least one SoundFont and one MIDI file to the Render Queue.",
             )
             return None
+
+        assignments = getattr(self, "_patch_assignments", PatchAssignments())
+        if assignments.entries and self._working_midi is not None:
+            active = str(Path(self._working_midi.working_path).resolve())
+            if any(str(Path(m).resolve()) == active for m in midis):
+                opts.patch_assignments = {active: assignments}
+                opts.patch_soundfonts = tuple(self.render_tabs.playback_soundfont_paths())
 
         return midis, synth, opts
 

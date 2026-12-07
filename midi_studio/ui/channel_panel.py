@@ -32,6 +32,7 @@ def _toggle_button(text: str, tooltip: str, checked: bool = False) -> QPushButto
 class _ChannelRow(QFrame):
     toggled = Signal()
     patch_requested = Signal(int, int)
+    soundfont_patch_requested = Signal(int)
 
     def __init__(self, channel: int) -> None:
         super().__init__()
@@ -65,6 +66,9 @@ class _ChannelRow(QFrame):
                 action.triggered.connect(
                     lambda _checked=False, p=program: self._request_patch(p)
                 )
+        self.patch_menu.addSeparator()
+        self.assignment_action = self.patch_menu.addAction("Assign SoundFont Patch…")
+        self.assignment_action.triggered.connect(self._request_assignment)
         self.name_lbl.setMenu(self.patch_menu)
 
         lay = QHBoxLayout(self)
@@ -89,6 +93,10 @@ class _ChannelRow(QFrame):
 
         self.set_summary(None)
 
+    def _request_assignment(self, *_):
+        if self._editing_enabled and self._has_summary:
+            self.soundfont_patch_requested.emit(self.channel)
+
     def _request_patch(self, program: int) -> None:
         if self._editing_enabled and self._has_summary and self.channel != 9:
             self.patch_requested.emit(self.channel, program)
@@ -98,9 +106,11 @@ class _ChannelRow(QFrame):
         editable = (
             self._editing_enabled
             and self._has_summary
-            and self.channel != 9
         )
 
+        for action in self.patch_menu.actions():
+            if action.menu() is not None:
+                action.setEnabled(self.channel != 9)
         if not editable:
             self.patch_menu.hide()
 
@@ -157,6 +167,7 @@ class ChannelPanel(QScrollArea):
     # Emits (visible_mask[16], muted_mask[16], solo_mask[16])
     mix_state_changed = Signal(list, list, list)
     patch_requested = Signal(int, int)
+    soundfont_patch_requested = Signal(int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -168,11 +179,13 @@ class ChannelPanel(QScrollArea):
         lay.setContentsMargins(4, 4, 4, 4)
         lay.setSpacing(2)
 
+        self._patch_labels = {}
         self._rows: list[_ChannelRow] = []
         for ch in range(16):
             row = _ChannelRow(ch)
             row.toggled.connect(self._emit_state)
             row.patch_requested.connect(self.patch_requested.emit)
+            row.soundfont_patch_requested.connect(self.soundfont_patch_requested.emit)
             self._rows.append(row)
             lay.addWidget(row)
             row.hide()
@@ -184,10 +197,18 @@ class ChannelPanel(QScrollArea):
         for row in self._rows:
             row.set_patch_editing_enabled(enabled)
 
+    def set_patch_labels(self, labels):
+        self._patch_labels = dict(labels)
+
     def set_document(self, doc: Optional[MidiDocument]) -> None:
         for ch, row in enumerate(self._rows):
             summary = doc.channels.get(ch) if doc is not None else None
             row.set_summary(summary)
+            if summary is not None and ch in self._patch_labels:
+                name, detail = self._patch_labels[ch]
+                row.name_lbl.setText(name)
+                row.name_lbl.setStyleSheet("")
+                row.name_lbl.setToolTip(detail)
             row.setVisible(summary is not None)
         self._emit_state()
 

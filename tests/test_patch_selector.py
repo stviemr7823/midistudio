@@ -21,7 +21,7 @@ class PatchSelectorTests(unittest.TestCase):
         self.panel.patch_requested.connect(lambda ch,p:self.events.append((ch,p)))
 
     def test_complete_menu(self):
-        families = self.row.patch_menu.actions()
+        families = [a for a in self.row.patch_menu.actions() if a.menu() is not None]
         self.assertEqual(len(families),16)
         self.assertEqual([a.data() for f in families for a in f.menu().actions()], list(range(128)))
 
@@ -58,9 +58,19 @@ class PatchSelectorTests(unittest.TestCase):
         for ch in (0,9):
             row=self.panel._rows[ch]
             self.assertEqual(row.name_lbl.isEnabled(), ch == 9)
-            self.assertIsNone(row.name_lbl.menu())
+            self.assertIs(row.name_lbl.menu(), row.patch_menu if ch == 9 else None)
             row._request_patch(71)
         self.assertEqual(self.events,[])
+
+    def test_explicit_assignment_request(self):
+        events = []
+        self.panel.soundfont_patch_requested.connect(events.append)
+        self.row.assignment_action.trigger()
+        self.assertEqual(events, [])
+        self.panel.set_patch_editing_enabled(True)
+        self.row.assignment_action.trigger()
+        self.panel._rows[9].assignment_action.trigger()
+        self.assertEqual(events, [2, 9])
 
     def test_mix_controls_preserved(self):
         self.panel.set_patch_editing_enabled(False)

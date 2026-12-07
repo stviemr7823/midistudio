@@ -11,6 +11,7 @@ from midi_studio.playback.fluid_ladspa import Host, discover
 
 from PySide6.QtCore import QObject, Signal
 
+from midi_studio.audio.patch_assignments import PatchAssignments
 from midi_studio.models import SynthConfig
 from midi_studio.platform_env import default_audio_driver, find_libfluidsynth
 
@@ -39,6 +40,9 @@ class LiveFluidPlayer(QObject):
         self._driver: Optional[ctypes.c_void_p] = None
         self._player: Optional[ctypes.c_void_p] = None
 
+        self._patch_assignments = PatchAssignments()
+        self._resolved_patches: dict[int, tuple[int, int, int]] = {}
+        self._patch_error: str | None = None
         self._loaded_sfs: list[str] = []
         self._loaded_sf_ids: list[int] = []
         self._synth_identity: Optional[tuple] = None
@@ -104,6 +108,8 @@ class LiveFluidPlayer(QObject):
         lib.fluid_synth_system_reset.restype = ci
         lib.fluid_synth_sfload.argtypes = [vp, cp, ci]
         lib.fluid_synth_sfload.restype = ci
+        lib.fluid_synth_program_select.argtypes = [vp, ci, ci, ci, ci]
+        lib.fluid_synth_program_select.restype = ci
         lib.fluid_synth_set_gain.argtypes = [vp, ctypes.c_float]
         lib.fluid_synth_set_gain.restype = None
         lib.fluid_synth_all_notes_off.argtypes = [vp, ci]
@@ -147,6 +153,8 @@ class LiveFluidPlayer(QObject):
             lib.fluid_midi_event_get_type.restype = ci
             lib.fluid_midi_event_get_channel.argtypes = [vp]
             lib.fluid_midi_event_get_channel.restype = ci
+            lib.fluid_midi_event_get_control.argtypes = [vp]
+            lib.fluid_midi_event_get_control.restype = ci
 
         for name, result in (
             ("fluid_synth_get_cpu_load", ctypes.c_double),
@@ -293,15 +301,47 @@ class LiveFluidPlayer(QObject):
 
     # ── Playback controls ─────────────────────────────────────────────────────
 
-    def load_midi(self, midi_path: Path, config: SynthConfig, effects: EffectsConfig | None = None) -> bool:
+    def load_midi(self, midi_path: Path, config: SynthConfig,
+                  effects: EffectsConfig | None = None, *,
+                  assignments: PatchAssignments | None = None) -> bool:
+        requested = assignments if assignments is not None else PatchAssignments()
+        if not isinstance(requested, PatchAssignments):
+            self.status_message.emit("Invalid patch assignments.")
+            return False
+        if self._is_playing and requested != self._patch_assignments:
+            self.status_message.emit("Stop playback before changing patch assignments.")
+            return False
+        try:
+            requested.resolve({p: 0 for p in config.soundfonts})
+            if requested.entries and (self._lib is None or not hasattr(
+                    self._lib, "fluid_player_set_playback_callback")):
+                raise RuntimeError("Explicit patches require a MIDI playback callback.")
+        except Exception as exc:
+            self.status_message.emit(str(exc))
+            return False
         if not self._ensure_synth(config, effects):
             self._midi_path = None
             return False
 
         self.stop()
+        try:
+            self._release_player_and_driver()
+            self._resolved_patches = {
+                ch: (sf, bank, program)
+                for ch, sf, bank, program in requested.resolve(
+                    dict(zip(self._loaded_sfs, self._loaded_sf_ids)))
+            }
+        except Exception as exc:
+            self._midi_path = None
+            self.status_message.emit(str(exc))
+            return False
+        self._patch_assignments = requested
         self._midi_path = midi_path
         self._retained_tick = 0
-        return self._create_player(midi_path, reset_state=True)
+        ok = self._create_player(midi_path, reset_state=True)
+        if not ok:
+            self._midi_path = None
+        return ok
 
     def _create_player(self, midi_path: Path, *, reset_state: bool = False) -> bool:
         assert self._lib is not None and self._synth is not None
@@ -317,6 +357,8 @@ class LiveFluidPlayer(QObject):
             self._is_paused = False
             if reset_state and lib.fluid_synth_system_reset(self._synth) != 0:
                 raise RuntimeError("FluidSynth musical state reset failed.")
+            self._patch_error = None
+            self._restore_patches(self._synth)
             player = lib.new_fluid_player(self._synth)
             if not player:
                 raise RuntimeError(
@@ -478,6 +520,12 @@ class LiveFluidPlayer(QObject):
         """Check if fluid_player reached the end of the sequence."""
         if not self._is_playing or self._lib is None or self._player is None:
             return False
+        if self._patch_error is not None:
+            message = self._patch_error
+            self.stop()
+            self.status_message.emit(message)
+            self.playback_finished.emit()
+            return True
         status = self._lib.fluid_player_get_status(self._player)
         if status == FLUID_PLAYER_DONE:
             self._is_playing = False
@@ -504,6 +552,11 @@ class LiveFluidPlayer(QObject):
             return not self._solo[ch]
         return self._muted[ch]
 
+    def _restore_patches(self, synth) -> None:
+        for ch, patch in self._resolved_patches.items():
+            if self._lib.fluid_synth_program_select(synth, ch, *patch) != 0:
+                raise RuntimeError(f"Explicit patch selection failed on channel {ch + 1}.")
+
     def _playback_callback(self, data: ctypes.c_void_p, event: ctypes.c_void_p) -> int:
         assert self._lib is not None
         ev_type = self._lib.fluid_midi_event_get_type(event)
@@ -511,7 +564,25 @@ class LiveFluidPlayer(QObject):
             ch = self._lib.fluid_midi_event_get_channel(event)
             if self._channel_is_silenced(ch):
                 return 0  # drop note_on for muted channel
-        return int(self._lib.fluid_synth_handle_midi_event(data, event))
+        if not self._resolved_patches:
+            return int(self._lib.fluid_synth_handle_midi_event(data, event))
+        if self._patch_error is not None:
+            return -1
+        try:
+            if ev_type in (0xB0, 0xC0):
+                ch = self._lib.fluid_midi_event_get_channel(event)
+                if ch in self._resolved_patches:
+                    if ev_type == 0xC0 or self._lib.fluid_midi_event_get_control(event) in (0, 32):
+                        return 0
+            rc = int(self._lib.fluid_synth_handle_midi_event(data, event))
+            # SysEx may reset instrument state. Restore after forwarding it.
+            if ev_type in (0xF0, 0xFF):
+                self._restore_patches(data)
+            return rc
+        except Exception as exc:
+            # Never propagate a Python exception across the native callback.
+            self._patch_error = str(exc)
+            return -1
 
     def _silence_all_channels(self) -> None:
         if self._lib is None or self._synth is None:
@@ -552,6 +623,7 @@ class LiveFluidPlayer(QObject):
             self._settings = None
         self._loaded_sfs = []
         self._loaded_sf_ids = []
+        self._resolved_patches = {}
         self._synth_identity = None
         self._allocated_polyphony = 0
         self._ladspa_configuration = EffectsConfig()

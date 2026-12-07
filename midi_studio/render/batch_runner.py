@@ -7,7 +7,7 @@ import sys
 import json
 import shlex
 import tempfile
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, replace
 from pathlib import Path
 from typing import Optional
 
@@ -17,6 +17,8 @@ from midi_studio.models import RenderOptions, SynthConfig
 from midi_studio.engine.acoustic_checks import run_acoustic_checks
 from midi_studio.engine.diagnostics import Diagnostic
 from midi_studio.audio.dry_wav_cache import DryWavCache
+from midi_studio.audio.patch_assignments import PatchAssignments
+from midi_studio.playback.ladspa_config import EffectsConfig
 from midi_studio.audio.polyphony import capacity_config, file_capacity_config
 from midi_studio.audio.wav_io import read_wav_float64
 from midi_studio.models import MidiDocument, RenderOptions, SynthConfig
@@ -211,6 +213,10 @@ class BatchRenderRunner(QObject):
             return capacity_config(synth, doc.activity)
         return file_capacity_config(synth, midi_path)
 
+    @staticmethod
+    def _job_assignments(midi_path, opts):
+        return opts.patch_assignments.get(str(Path(midi_path).resolve()), PatchAssignments())
+
     def preview_command(
         self,
         midi_path: str,
@@ -220,6 +226,9 @@ class BatchRenderRunner(QObject):
         """Return formatted shell command lines for the first MIDI file."""
         try:
             effective = self._capacity_config(midi_path, synth)
+            assigned = self._job_assignments(midi_path, opts)
+            if assigned.entries and opts.patch_soundfonts:
+                effective = replace(effective, soundfonts=list(opts.patch_soundfonts))
         except Exception as exc:
             return [f"Cannot inspect MIDI for rendering: {exc}"]
         args, final, render = self.build_args(
@@ -228,8 +237,8 @@ class BatchRenderRunner(QObject):
             output_stem=self._output_stem(midi_path),
         )
         effects = opts.effects
-        if effects and (effects.chain or effects.reverb):
-            lines = ["Native LADSPA worker (saved acoustic configuration); target: " + render]
+        if assigned.entries or (effects and (effects.chain or effects.reverb)):
+            lines = ["Native render worker (saved effects and patch assignments); target: " + render]
         else:
             lines = ["$ fluidsynth " + shlex.join(args)]
         if render != final:
@@ -261,7 +270,11 @@ class BatchRenderRunner(QObject):
             os.makedirs(opts.out_dir.strip(), exist_ok=True)
 
         try:
+            assignments = [self._job_assignments(m, opts) for m in midi_paths]
             capacities = [self._capacity_config(m, synth) for m in midi_paths]
+            capacities = [replace(c, soundfonts=list(opts.patch_soundfonts))
+                          if a.entries and opts.patch_soundfonts else c
+                          for c, a in zip(capacities, assignments)]
         except Exception as exc:
             self.log_line.emit(f"Cannot inspect MIDI for rendering: {exc}")
             return False
@@ -281,7 +294,11 @@ class BatchRenderRunner(QObject):
             except Exception as exc:
                 self.log_line.emit(str(exc))
                 return False
-        interp_file = self._make_interp_file(opts.interp_label) if not processed else None
+        native = [processed or bool(a.entries) for a in assignments]
+        if any(native) and opts.extra_args.strip():
+            self.log_line.emit("Extra CLI arguments are not supported for native rendering.")
+            return False
+        interp_file = self._make_interp_file(opts.interp_label) if not all(native) else None
         self._active_options = opts
         self._fs_bin = fs_bin
         self._queue = [
@@ -292,15 +309,18 @@ class BatchRenderRunner(QObject):
             ))
             for m, effective in zip(midi_paths, capacities)
         ]
-        if processed:
+        if any(native):
             try:
-                for job, effective in zip(self._queue, capacities):
+                for job, effective, assigned, use_native in zip(self._queue, capacities, assignments, native):
+                    if not use_native:
+                        continue
                     args = job.fs_args
                     target = Path(job.render_path)
                     fd, staging = tempfile.mkstemp(prefix=".midistudio-", suffix=target.suffix, dir=target.parent)
                     os.close(fd)
                     self._tmpfiles.append(staging)
-                    spec = dict(midi=job.midi_path, synth=asdict(effective), effects=effects.to_dict(),
+                    spec = dict(midi=job.midi_path, synth=asdict(effective), effects=(effects or EffectsConfig()).to_dict(),
+                                patch_assignments=assigned.to_dict(),
                                 output=str(target), temporary=staging, type=args[args.index("-T")+1],
                                 format=args[args.index("-O")+1], endian=args[args.index("-E")+1],
                                 interp=INTERP.get(opts.interp_label))

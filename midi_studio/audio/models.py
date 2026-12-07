@@ -77,3 +77,5 @@ class RenderOptions:
     verbose: bool = False
     extra_args: str = ""
     effects: object = None  # immutable EffectsConfig snapshot, optional
+    patch_assignments: dict = field(default_factory=dict)  # canonical MIDI path -> registry
+    patch_soundfonts: tuple[str, ...] = ()  # playback defaults for assigned jobs

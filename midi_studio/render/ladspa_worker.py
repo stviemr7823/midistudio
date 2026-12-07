@@ -12,6 +12,9 @@ from midi_studio.audio.models import SynthConfig, ReverbConfig, ChorusConfig
 from midi_studio.playback.fluid_effects import bind_effects, apply_effects
 from midi_studio.playback.fluid_ladspa import Host, discover
 from midi_studio.playback.ladspa_config import EffectsConfig
+from midi_studio.audio.patch_assignments import (
+    PatchAssignments, canonical_path,
+)
 
 
 def render(spec):
@@ -19,6 +22,11 @@ def render(spec):
     raw['reverb'] = ReverbConfig(**raw['reverb'])
     raw['chorus'] = ChorusConfig(**raw['chorus'])
     cfg = SynthConfig(**raw)
+    assignments = PatchAssignments.from_dict(
+        spec.get('patch_assignments', {
+            'version': 1, 'assignments': []
+        })
+    )
     fx = EffectsConfig.from_dict(spec['effects'])
     fx.resolved(cfg.sample_rate)
     paths = discover()
@@ -56,23 +64,160 @@ def render(spec):
         for k,v in {'synth.reverb.active':int(cfg.reverb.enabled),'synth.chorus.active':int(cfg.chorus.enabled),'synth.ladspa.active':1,'audio.period-size':period,'synth.polyphony':cfg.polyphony,'synth.min-note-length':cfg.min_note_length_ms,'synth.midi-channels':cfg.midi_channels,'synth.dynamic-sample-loading':int(cfg.dynamic_sample_loading)}.items(): check(si(s,k.encode(),v))
         for k,v in {'synth.sample-rate':rate,'synth.gain':cfg.gain}.items(): check(sn(s,k.encode(),v))
         for k,v in {'audio.file.name':spec['temporary'],'audio.file.type':spec['type'],'audio.file.format':spec['format'],'audio.file.endian':spec['endian'],'player.timing-source':'sample','synth.midi-bank-select':cfg.bank_mode}.items(): check(ss(s,k.encode(),os.fsencode(v)))
+        if assignments.entries:
+            check(si(s, b'player.reset-synth', 0))
+            print('PLAYER_RESET_SYNTH=0', flush=True)
+
         synth=ptr(ns(s))
         if not cfg.soundfonts: raise ValueError('No SoundFonts')
-        for sf in cfg.soundfonts:
-            if load(synth,os.fsencode(sf),1)<0: raise RuntimeError(f'SoundFont load failed: {sf}')
+        loaded = {}
+        fonts = list(cfg.soundfonts)
+
+        if assignments.entries:
+            defaults = tuple(dict.fromkeys(
+                canonical_path(p) for p in fonts
+            ))
+            extras = tuple(
+                p for p in assignments.required_soundfonts()
+                if p not in defaults
+            )
+            fonts = list(extras + defaults)
+
+        for sf in fonts:
+            sf_id = load(synth, os.fsencode(sf), 1)
+            if sf_id < 0:
+                raise RuntimeError(f'SoundFont load failed: {sf}')
+            loaded[canonical_path(sf)] = sf_id
+
+        resolved = {
+            ch: (sf_id, bank, program)
+            for ch, sf_id, bank, program
+            in assignments.resolve(loaded)
+        }
+
+        callback = None
+        callback_errors = []
+
+        if resolved:
+            select = bind(
+                'fluid_synth_program_select',
+                I, P, I, I, I, I
+            )
+            get_program = bind(
+                'fluid_synth_get_program',
+                I, P, I,
+                C.POINTER(I), C.POINTER(I), C.POINTER(I)
+            )
+            event_type = bind(
+                'fluid_midi_event_get_type', I, P
+            )
+            event_channel = bind(
+                'fluid_midi_event_get_channel', I, P
+            )
+            event_control = bind(
+                'fluid_midi_event_get_control', I, P
+            )
+            handle = bind(
+                'fluid_synth_handle_midi_event', I, P, P
+            )
+
+            def restore(data):
+                for ch, expected in resolved.items():
+                    check(select(data, ch, *expected))
+                    sf_id, bank, program = I(), I(), I()
+                    check(get_program(
+                        data, ch, C.byref(sf_id),
+                        C.byref(bank), C.byref(program)
+                    ))
+                    actual = (
+                        sf_id.value, bank.value, program.value
+                    )
+                    if actual != expected:
+                        raise RuntimeError(
+                            f'Channel {ch+1}: patch mismatch'
+                        )
+
+            restore(synth)
+
+            CALLBACK = C.CFUNCTYPE(I, P, P)
+
+            @CALLBACK
+            def callback(data, event):
+                if callback_errors:
+                    return -1
+                try:
+                    kind = event_type(event)
+                    if kind in (0xB0, 0xC0):
+                        ch = event_channel(event)
+                        if ch in resolved:
+                            if kind == 0xC0 or event_control(
+                                event
+                            ) in (0, 32):
+                                return 0
+
+                    rc = handle(data, event)
+
+                    if kind in (0xF0, 0xFF):
+                        restore(data)
+
+                    return rc
+                except Exception as exc:
+                    callback_errors.append(str(exc))
+                    return -1
+
+            print(
+                f'EXPLICIT_RENDER_PATCHES={resolved}',
+                flush=True
+            )
         apply_effects(lib,synth,cfg)
         if spec['interp'] is not None: check(interp(synth,-1,spec['interp']))
         fx.apply(Host(lib,synth),rate,paths)
         if any(k in fx.chain for k in ('fast','tap_limiter')) and (cfg.reverb.enabled or cfg.chorus.enabled):
             print('Warning: native effects may bypass LADSPA limiting.',flush=True)
-        player=ptr(np_(synth)); check(add(player,os.fsencode(spec['midi'])))
+        player=ptr(np_(synth))
+        check(add(player,os.fsencode(spec['midi'])))
+
+        if callback is not None:
+            set_callback = bind(
+                'fluid_player_set_playback_callback',
+                I, P, CALLBACK, P
+            )
+            check(set_callback(player, callback, synth))
         renderer=ptr(nr(synth)); check(play(player))
         while status(player)==1:
             check(process(renderer)); blocks+=1
+            if callback_errors:
+                raise RuntimeError(callback_errors[0])
             if blocks>limit: raise RuntimeError('MIDI player exceeded duration bound')
             if blocks % 8192 == 0: print(f'Rendered {blocks*period/rate:.1f} seconds',flush=True)
         if status(player)!=3: raise RuntimeError(f'Unexpected player status {status(player)}')
-        for _ in range(math.ceil(6*rate/period)): check(process(renderer))
+        for _ in range(math.ceil(6*rate/period)):
+            check(process(renderer))
+            if callback_errors:
+                raise RuntimeError(callback_errors[0])
+
+        if resolved:
+            for ch, expected in resolved.items():
+                sf_id, bank, program = I(), I(), I()
+                check(get_program(
+                    synth, ch, C.byref(sf_id),
+                    C.byref(bank), C.byref(program)
+                ))
+                actual = (
+                    sf_id.value, bank.value, program.value
+                )
+                print(
+                    f'FINAL_CHANNEL={ch+1} '
+                    f'EXPECTED={expected} ACTUAL={actual}',
+                    flush=True
+                )
+                if actual != expected:
+                    raise RuntimeError(
+                        f'Final patch mismatch: channel {ch+1}'
+                    )
+
+            print('RENDER_PATCH_INTEGRITY_PASS=true',
+                  flush=True)
     finally:
         if player: stop(player); join(player)
         if renderer: dr(renderer)
