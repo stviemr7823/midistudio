@@ -189,10 +189,39 @@ class MainWindow(QMainWindow):
         file_menu.addAction(quit_act)
 
         edit_menu = menu_bar.addMenu("&Edit")
+
+        self.undo_act = QAction("&Undo", self)
+        self.undo_act.setShortcut(
+            QKeySequence("Ctrl+Z")
+        )
+        self.undo_act.setEnabled(False)
+        self.undo_act.triggered.connect(
+            self._undo_transaction
+        )
+        edit_menu.addAction(self.undo_act)
+
+        self.redo_act = QAction("&Redo", self)
+        self.redo_act.setShortcuts([
+            QKeySequence("Ctrl+Shift+Z"),
+            QKeySequence("Ctrl+Y"),
+        ])
+        self.redo_act.setEnabled(False)
+        self.redo_act.triggered.connect(
+            self._redo_transaction
+        )
+        edit_menu.addAction(self.redo_act)
+
+        edit_menu.addSeparator()
+
         self.edit_metadata_act = QAction("Edit &Metadata...", self)
         self.edit_metadata_act.setEnabled(False)
         self.edit_metadata_act.triggered.connect(self._edit_metadata)
         edit_menu.addAction(self.edit_metadata_act)
+        edit_menu.addSeparator()
+        edit_menu.addAction(
+            "Performance Editor…",
+            lambda: self.viewport_tabs.open_performance_editor(),
+        )
 
         view_menu = menu_bar.addMenu("&View")
         from midi_studio.ui.audio_effects import (AudioEffectsDialog, REVERB_PROFILES, INSERT_PROFILES,
@@ -447,6 +476,72 @@ class MainWindow(QMainWindow):
         self.transport.play_pause_clicked.connect(self._toggle_play_pause)
         self.transport.stop_clicked.connect(self._stop_playback)
         self.transport.seek_requested.connect(self._seek_playback)
+
+        performance_window = (
+            self.viewport_tabs.performance_window
+        )
+
+        performance_window.undo_act.triggered.connect(
+            self._undo_transaction
+        )
+
+        performance_window.redo_act.triggered.connect(
+            self._redo_transaction
+        )
+
+        workspace = performance_window.workspace
+
+        self._tempo_pending = None
+        self._contour_source = None
+        self._dynamics_pending = None
+        workspace.dynamics_point_source_requested.connect(self._load_dynamics_points)
+        workspace.dynamics_point_edit_requested.connect(self._edit_dynamics_point)
+        workspace.dynamics_draw_begin_requested.connect(self._begin_dynamics_draw_transaction)
+        workspace.dynamics_preview_requested.connect(self._preview_dynamics_transaction)
+        workspace.dynamics_apply_requested.connect(self._apply_dynamics_transaction)
+        workspace.dynamics_cancel_requested.connect(self._cancel_dynamics_transaction)
+
+        workspace.point_source_requested.connect(self._load_point_source)
+        workspace.point_edit_requested.connect(self._edit_tempo_point)
+
+        workspace.contour_begin_requested.connect(
+            self._begin_contour_transaction
+        )
+
+        workspace.tempo_preview_requested.connect(
+            self._preview_tempo_transaction
+        )
+
+        workspace.tempo_apply_requested.connect(
+            self._apply_tempo_transaction
+        )
+
+        workspace.tempo_cancel_requested.connect(
+            self._cancel_tempo_transaction
+        )
+
+        workspace.enable_compact_editor()
+        performance_window.promote_compact_menu()
+
+        editor_transport = performance_window.transport
+
+        self.transport.mirror_state_to(editor_transport)
+
+        editor_transport.play_pause_clicked.connect(
+            self._toggle_play_pause
+        )
+
+        editor_transport.stop_clicked.connect(
+            self._stop_playback
+        )
+
+        editor_transport.seek_requested.connect(
+            self._seek_playback
+        )
+
+        editor_transport.gain_changed.connect(
+            self._on_performance_gain_changed
+        )
         self.transport.cam_combo.setEnabled(True)
         self.transport.camera_mode_changed.connect(self.viewport_tabs.set_camera_mode)
 
@@ -775,6 +870,613 @@ class MainWindow(QMainWindow):
         self.save_as_act.setEnabled(self._patch_allowed())
         self.revert_act.setEnabled(self._patch_allowed())
 
+        if hasattr(self, "undo_act"):
+            MainWindow._update_history_controls(self)
+
+        if hasattr(self, "_tempo_pending"):
+            self.viewport_tabs.performance_window.workspace.set_tempo_edit_allowed(
+                MainWindow._history_allowed(self)
+            )
+
+    def _history_allowed(self):
+        if self._patch_allowed():
+            return True
+
+        return (
+            self._working_midi is not None
+            and self.active_doc is not None
+            and self._pending_working_midi is None
+            and self._load_thread is None
+            and not self.batch_runner.is_running
+            and not self.live_player.is_playing
+            and self.live_player.is_paused
+        )
+
+    def _update_history_controls(self):
+        owner = self._working_midi
+        allowed = MainWindow._history_allowed(self)
+
+        can_undo = bool(
+            allowed and owner is not None
+            and owner.can_undo
+        )
+
+        can_redo = bool(
+            allowed and owner is not None
+            and owner.can_redo
+        )
+
+        undo_label = (
+            owner.undo_label
+            if owner is not None
+            else None
+        )
+
+        redo_label = (
+            owner.redo_label
+            if owner is not None
+            else None
+        )
+
+        undo_text = (
+            f"Undo {undo_label}"
+            if undo_label else "Undo"
+        )
+
+        redo_text = (
+            f"Redo {redo_label}"
+            if redo_label else "Redo"
+        )
+
+        self.undo_act.setText(undo_text)
+        self.redo_act.setText(redo_text)
+
+        self.undo_act.setEnabled(can_undo)
+        self.redo_act.setEnabled(can_redo)
+
+        self.undo_act.setToolTip(undo_text)
+        self.redo_act.setToolTip(redo_text)
+
+        self.viewport_tabs.performance_window.set_history_state(
+            can_undo,
+            can_redo,
+            undo_text,
+            redo_text,
+        )
+
+    def _cancel_tempo_transaction(self):
+        self._tempo_pending = None
+        self._contour_source = None
+
+    def _begin_contour_transaction(self):
+        import mido
+
+        self._contour_source = None
+
+        if not MainWindow._history_allowed(self):
+            return
+
+        owner = self._working_midi
+
+        workspace = (
+            self.viewport_tabs.performance_window.workspace
+        )
+
+        try:
+            midi = mido.MidiFile(
+                str(owner.working_path)
+            )
+        except Exception as exc:
+            workspace.set_tempo_preview(
+                None, str(exc)
+            )
+            return
+
+        self._contour_source = (
+            owner,
+            owner.revision,
+            owner.fingerprint,
+            workspace.canvas.selection,
+            midi,
+        )
+
+    def _preview_tempo_transaction(self, request):
+        import mido
+
+        from midi_studio.midi.tempo_edit import (
+            plan_set_tempo,
+            plan_scale_tempo,
+            plan_tempo_ramp,
+            plan_tempo_contour,
+            composition_extent,
+        )
+
+        workspace = (
+            self.viewport_tabs.performance_window.workspace
+        )
+
+        self._tempo_pending = None
+
+        if not MainWindow._history_allowed(self):
+            workspace.set_tempo_preview(
+                None, "Editing unavailable"
+            )
+            return
+
+        owner = self._working_midi
+
+        selection, mode, first, final = request
+
+        if selection != workspace.canvas.selection:
+            workspace.set_tempo_preview(
+                None, "Selection changed"
+            )
+            return
+
+        try:
+            if mode == "contour":
+                captured = getattr(
+                    self, "_contour_source", None
+                )
+
+                if (
+                    captured is None
+                    or captured[0] is not owner
+                    or captured[1] != owner.revision
+                    or captured[2] != owner.fingerprint
+                    or captured[3] != selection
+                ):
+                    raise RuntimeError(
+                        "Drawing source expired"
+                    )
+
+                midi = captured[4]
+
+            else:
+                midi = mido.MidiFile(
+                    str(owner.working_path)
+                )
+
+            start = selection.start_tick
+
+            end = min(
+                selection.end_tick,
+                composition_extent(midi),
+            )
+
+            if mode == "set":
+                plan = plan_set_tempo(
+                    midi, start, end, first
+                )
+
+                label = "Set Tempo"
+
+            elif mode == "scale":
+                plan = plan_scale_tempo(
+                    midi, start, end, first / 100.0
+                )
+
+                label = "Scale Tempo"
+
+            elif mode == "ramp":
+                plan = plan_tempo_ramp(
+                    midi, start, end, first, final
+                )
+
+                label = "Tempo Ramp"
+
+            elif mode == "contour":
+                plan = plan_tempo_contour(
+                    midi,
+                    start,
+                    end,
+                    first,
+                )
+
+                label = "Draw Tempo Contour"
+
+            else:
+                raise ValueError(
+                    "Unknown tempo operation"
+                )
+
+        except Exception as exc:
+            workspace.set_tempo_preview(
+                None, str(exc)
+            )
+            return
+
+        if not plan.changed:
+            workspace.set_tempo_preview(
+                None, "No tempo change"
+            )
+            return
+
+        self._tempo_pending = (
+            owner,
+            owner.revision,
+            owner.fingerprint,
+            selection,
+            plan,
+            label,
+        )
+
+        workspace.set_tempo_preview(
+            plan.proposed_events,
+            "Preview — not applied",
+        )
+
+    def _load_point_source(self):
+        import mido
+        from midi_studio.midi.tempo_points import explicit_tempo_points
+        workspace = self.viewport_tabs.performance_window.workspace
+        self._point_source = None
+        if not MainWindow._history_allowed(self):
+            return
+        owner = self._working_midi
+        try:
+            midi = mido.MidiFile(str(owner.working_path))
+            points = explicit_tempo_points(midi)
+            token = object()
+            self._point_source = (token, owner, owner.revision, owner.fingerprint, midi)
+            workspace.canvas.set_explicit_points(points, token)
+            workspace.tempo_status.setText("Select or insert a tempo point")
+        except Exception as exc:
+            workspace.set_tempo_preview(None, str(exc))
+
+    def _edit_tempo_point(self, request):
+        from midi_studio.midi.tempo_points import (
+            plan_insert_tempo_point, plan_move_tempo_point, plan_delete_tempo_point,
+        )
+        workspace = self.viewport_tabs.performance_window.workspace
+        self._tempo_pending = None
+        token, mode, target, tick, bpm, commit = request
+        source = getattr(self, "_point_source", None)
+        if not MainWindow._history_allowed(self) or source is None:
+            workspace.set_tempo_preview(None, "Editing unavailable")
+            return
+        saved_token, owner, revision, fingerprint, midi = source
+        if (token is not saved_token or owner is not self._working_midi
+                or owner.revision != revision or owner.fingerprint != fingerprint):
+            workspace.set_tempo_preview(None, "Point source expired")
+            return
+        try:
+            if mode == "insert":
+                plan = plan_insert_tempo_point(midi, tick, bpm)
+                label = "Insert Tempo Point"
+            elif mode == "move":
+                plan = plan_move_tempo_point(midi, target, tick=tick, bpm=bpm)
+                label = "Move Tempo Point"
+            elif mode == "delete":
+                plan = plan_delete_tempo_point(midi, target)
+                label = "Delete Tempo Point"
+            else:
+                raise ValueError("Unknown point operation")
+        except Exception as exc:
+            workspace.set_tempo_preview(None, str(exc))
+            return
+        if not plan.changed:
+            workspace.set_tempo_preview(None, "No tempo change")
+            return
+        self._tempo_pending = (owner, revision, fingerprint, None, plan, label)
+        workspace.set_tempo_preview(plan.proposed_events, "Point preview")
+        if commit:
+            MainWindow._apply_tempo_transaction(self)
+
+    def _apply_tempo_transaction(self):
+        from midi_studio.midi.tempo_edit import (
+            apply_tempo_plan,
+        )
+
+        workspace = (
+            self.viewport_tabs.performance_window.workspace
+        )
+
+        pending = self._tempo_pending
+
+        if (
+            pending is None
+            or not MainWindow._history_allowed(self)
+        ):
+            return False
+
+        from midi_studio.midi.tempo_points import TempoPointPlan, apply_tempo_point_plan
+        owner, revision, fingerprint, selection, plan, label = pending
+        point_edit = isinstance(plan, TempoPointPlan)
+
+        if (
+            owner is not self._working_midi
+            or owner.revision != revision
+            or owner.fingerprint != fingerprint
+            or (not point_edit and workspace.canvas.selection != selection)
+        ):
+            self._tempo_pending = None
+
+            workspace.set_tempo_preview(
+                None, "Preview expired"
+            )
+
+            return False
+
+        tick = self.live_player.current_tick()
+
+        candidate_doc = None
+
+        def validate(candidate):
+            nonlocal candidate_doc
+
+            candidate_doc = analyze_midi(
+                candidate,
+                sf_stack=self.sf_stack,
+            )
+
+            candidate_doc.filepath = owner.working_path
+            candidate_doc.display_path = owner.source_path
+
+            candidate_doc.prepared_analysis = None
+
+            candidate_doc.brief_text = to_brief(
+                candidate_doc
+            )
+
+        try:
+            changed = owner.edit(
+                lambda midi: (apply_tempo_point_plan if point_edit else apply_tempo_plan)(midi, plan),
+                validate=validate,
+                label=label,
+            )
+
+        except Exception as exc:
+            QMessageBox.warning(
+                self,
+                "Tempo editing",
+                str(exc),
+            )
+
+            return False
+
+        self._tempo_pending = None
+
+        self._contour_source = None
+
+        workspace.set_tempo_preview(
+            None,
+            "Applied" if changed else "No change",
+        )
+
+        if not changed:
+            return False
+
+        MainWindow._refresh_after_transaction(
+            self,
+            owner,
+            candidate_doc,
+            tick,
+            message=label,
+        )
+
+        workspace.set_tempo_preview(
+            None, "Applied"
+        )
+
+        return True
+
+    def _cancel_dynamics_transaction(self):
+        self._dynamics_pending = None
+        self._dynamics_draw_source = None
+
+    def _begin_dynamics_draw_transaction(self):
+        self._dynamics_draw_source = None
+        if MainWindow._history_allowed(self):
+            owner = self._working_midi
+            self._dynamics_draw_source = (owner, owner.revision, owner.fingerprint)
+
+    def _preview_dynamics_transaction(self, request):
+        import mido
+        from io import BytesIO
+        from midi_studio.midi.dynamics_edit import plan_dynamics
+        from midi_studio.midi.tempo_edit import composition_extent
+        from midi_studio.ui.dynamics_geometry import DynamicsIndex
+        workspace = self.viewport_tabs.performance_window.workspace
+        self._dynamics_pending = None
+        selection, channels, parameter, operation, value, final = request
+        whole_channel = operation == "scale_all"
+        if (not MainWindow._history_allowed(self) or not channels or
+            (selection is None and not whole_channel) or
+            selection != workspace.canvas.selection or channels != workspace.canvas.selected_channels or
+            parameter != workspace.canvas.dynamics_parameter):
+            workspace.set_dynamics_preview(None, "Selection or editing state changed")
+            return
+        owner = self._working_midi
+        try:
+            midi = mido.MidiFile(str(owner.working_path))
+            if operation == "contour":
+                if getattr(self, "_dynamics_draw_source", None) != (owner, owner.revision, owner.fingerprint):
+                    raise RuntimeError("Drawing source expired")
+                self._dynamics_draw_source = None
+            extent = composition_extent(midi)
+            start = 0 if whole_channel else selection.start_tick
+            end = extent if whole_channel else min(selection.end_tick, extent)
+            mode = "scale" if whole_channel else operation
+            plan = plan_dynamics(midi, parameter, channels, start, end, mode,
+                value / 100 if mode == "scale" else value, final)
+            if not plan.changed:
+                workspace.set_dynamics_preview(None, "No change")
+                return
+            proposed = mido.MidiFile(file=BytesIO(plan.proposed))
+            notes = []
+            for track in proposed.tracks:
+                tick = 0
+                for msg in track:
+                    tick += msg.time
+                    if msg.type == "note_on" and msg.velocity > 0:
+                        notes.append(dict(channel=msg.channel, start_tick=tick, velocity=msg.velocity))
+            index = DynamicsIndex(notes, proposed)
+        except Exception as exc:
+            workspace.set_dynamics_preview(None, str(exc))
+            return
+        label = (f"Scale Whole Channel {parameter.title()} ({value:g}%)"
+                 if whole_channel else f"{operation.title()} {parameter.title()}")
+        self._dynamics_pending = (owner, owner.revision, owner.fingerprint, selection, channels, parameter, plan, label)
+        workspace.set_dynamics_preview((channels, index), "Gold: proposed")
+
+    def _load_dynamics_points(self):
+        import mido
+        from midi_studio.midi.dynamics_edit import dynamics_points
+        workspace = self.viewport_tabs.performance_window.workspace
+        self._dp_source = None
+        if not MainWindow._history_allowed(self):
+            return
+        owner = self._working_midi
+        try:
+            midi = mido.MidiFile(str(owner.working_path))
+            parameter = workspace.canvas.dynamics_parameter
+            token = object()
+            self._dp_source = (token,owner,owner.revision,owner.fingerprint,parameter,midi)
+            workspace.canvas.set_dynamics_points(dynamics_points(midi,parameter),token)
+            workspace.dynamics_status.setText("Select dynamics point")
+        except Exception as exc:
+            workspace.dynamics_status.setText(str(exc))
+
+    def _edit_dynamics_point(self, request):
+        from midi_studio.midi.dynamics_edit import plan_dynamics_point
+        workspace = self.viewport_tabs.performance_window.workspace
+        token,operation,channel,target,tick,value = request
+        self._dynamics_pending = None
+        source = getattr(self,"_dp_source",None)
+        if source is None or not MainWindow._history_allowed(self):
+            return False
+        saved,owner,revision,fingerprint,parameter,midi = source
+        if (token is not saved or owner is not self._working_midi or owner.revision != revision
+                or owner.fingerprint != fingerprint or parameter != workspace.canvas.dynamics_parameter
+                or not workspace.canvas._dp_mode):
+            workspace.dynamics_status.setText("Point source expired")
+            return False
+        try:
+            plan = plan_dynamics_point(midi,parameter,channel,operation,target,tick,value)
+        except Exception as exc:
+            workspace.dynamics_status.setText(str(exc)); return False
+        if not plan.changed:
+            return False
+        self._dynamics_pending = (owner,revision,fingerprint,workspace.canvas.selection,workspace.canvas.selected_channels,parameter,plan,f"{operation.title()} {parameter.title()} Point")
+        return MainWindow._apply_dynamics_transaction(self)
+
+    def _apply_dynamics_transaction(self):
+        from midi_studio.midi.dynamics_edit import apply_dynamics_plan
+        workspace = self.viewport_tabs.performance_window.workspace
+        pending = self._dynamics_pending
+        if pending is None or not MainWindow._history_allowed(self):
+            return False
+        owner, revision, fingerprint, selection, channels, parameter, plan, label = pending
+        if (owner is not self._working_midi or owner.revision != revision or owner.fingerprint != fingerprint
+            or selection != workspace.canvas.selection or channels != workspace.canvas.selected_channels
+            or parameter != workspace.canvas.dynamics_parameter):
+            self._dynamics_pending = None
+            workspace.set_dynamics_preview(None, "Preview expired")
+            return False
+        tick = self.live_player.current_tick()
+        candidate_doc = None
+        def validate(candidate):
+            nonlocal candidate_doc
+            candidate_doc = analyze_midi(candidate, sf_stack=self.sf_stack)
+            candidate_doc.filepath = owner.working_path
+            candidate_doc.display_path = owner.source_path
+            candidate_doc.prepared_analysis = None
+            candidate_doc.brief_text = to_brief(candidate_doc)
+        try:
+            changed = owner.edit(lambda midi: apply_dynamics_plan(midi, plan), validate=validate, label=label)
+        except Exception as exc:
+            workspace.set_dynamics_preview(None, str(exc))
+            self._dynamics_pending = None
+            return False
+        self._dynamics_pending = None
+        workspace.set_dynamics_preview(None, "Applied" if changed else "No change")
+        if changed:
+            MainWindow._refresh_after_transaction(self, owner, candidate_doc, tick, message=label)
+            workspace.set_dynamics_preview(None, "Applied")
+        return changed
+
+    def _undo_transaction(self):
+        return MainWindow._apply_history_transaction(
+            self, undo=True
+        )
+
+    def _redo_transaction(self):
+        return MainWindow._apply_history_transaction(
+            self, undo=False
+        )
+
+    def _apply_history_transaction(self, *, undo):
+        """Restore one shared document revision."""
+
+        if not MainWindow._history_allowed(self):
+            return False
+
+        owner = self._working_midi
+
+        if owner is None:
+            return False
+
+        if undo:
+            if not owner.can_undo:
+                return False
+
+            operation = owner.undo
+            label = owner.undo_label
+            title = "Undo"
+
+        else:
+            if not owner.can_redo:
+                return False
+
+            operation = owner.redo
+            label = owner.redo_label
+            title = "Redo"
+
+        tick = self.live_player.current_tick()
+
+        candidate_doc = None
+
+        def validate(candidate):
+            nonlocal candidate_doc
+
+            candidate_doc = analyze_midi(
+                candidate,
+                sf_stack=self.sf_stack,
+            )
+
+            candidate_doc.filepath = owner.working_path
+            candidate_doc.display_path = owner.source_path
+            candidate_doc.prepared_analysis = None
+            candidate_doc.brief_text = to_brief(
+                candidate_doc
+            )
+
+        try:
+            changed = operation(
+                validate=validate
+            )
+
+        except Exception as exc:
+            QMessageBox.warning(
+                self, title, str(exc)
+            )
+
+            return False
+
+        if not changed:
+            return False
+
+        MainWindow._refresh_after_transaction(
+            self,
+            owner,
+            candidate_doc,
+            tick,
+            message=f"{title}: {label}",
+        )
+
+        return True
+
     def _metadata_allowed(self) -> bool:
         return (self._patch_allowed()
                 and self.active_doc.raw_midi.type in (0, 1)
@@ -792,6 +1494,98 @@ class MainWindow(QMainWindow):
                 or owner.revision != revision):
             return
         self._apply_metadata(dialog.changes())
+
+    def _refresh_after_transaction(
+        self, owner, doc, tick,
+        *,
+        show_analysis=False,
+        message=None,
+    ) -> None:
+        """Refresh application state after a committed MIDI change.
+
+        The candidate has already been parsed and validated.
+        WorkingMidi remains the authoritative document owner.
+
+        Preserve musical position rather than elapsed seconds.
+        Analytical evidence from the previous revision must
+        not be presented as evidence for the new revision.
+        """
+
+        was_paused = (
+            self.live_player.is_paused is True
+        )
+
+        self.active_doc = doc
+
+        doc.filepath = owner.working_path
+        doc.display_path = owner.source_path
+
+        doc.prepared_analysis = None
+
+        self._acoustic_diagnostics = []
+
+        self.batch_runner.set_active_document(doc)
+
+        self.setWindowTitle(
+            f"MIDI Studio — {owner.source_path.name}"
+            + (" *" if owner.dirty else "")
+        )
+
+        playback_ready = self._prepare_live_playback(doc)
+
+        if not playback_ready:
+            apply_soundfont_stack(
+                doc, SoundFontStack()
+            )
+
+        doc.brief_text = to_brief(doc)
+
+        if isinstance(
+            self.viewport_tabs, TabbedViewport3D
+        ):
+            self.viewport_tabs.refresh_document(doc)
+        else:
+            self.viewport_tabs.set_document(doc)
+        self.channel_panel.set_document(doc)
+        self.analysis_panel.set_document(doc)
+
+        if show_analysis:
+            self.tabs.setCurrentWidget(
+                self.analysis_panel
+            )
+
+        self._refresh_diagnostics()
+
+        sec = tick_to_seconds(
+            tick,
+            doc.tempo_map,
+            doc.ticks_per_beat,
+        )
+
+        self._seek_playback(
+            min(
+                doc.duration_seconds,
+                max(0.0, sec),
+            )
+        )
+
+        if was_paused and playback_ready:
+            restored = (
+                self.live_player.restore_paused_position(
+                    self.live_player.current_tick()
+                )
+            )
+
+            if not restored:
+                self.log.appendPlainText(
+                    "Paused playback state could not "
+                    "be restored. Playback remains stopped."
+                )
+
+        self._update_patch_controls()
+
+        if message:
+            self.log.appendPlainText(message)
 
     def _apply_metadata(self, changes) -> None:
         if not self._metadata_allowed():
@@ -817,33 +1611,30 @@ class MainWindow(QMainWindow):
             candidate_doc.brief_text = to_brief(candidate_doc)
 
         try:
-            changed = owner.edit(lambda midi: update_metadata(midi, changes),
-                                 validate=validate)
+            changed = owner.edit(
+                lambda midi: update_metadata(
+                    midi, changes
+                ),
+                validate=validate,
+                label="Edit Composition Metadata",
+            )
         except Exception as exc:
             QMessageBox.warning(self, "Metadata change", str(exc))
             return
         if not changed:
             return
-        self.active_doc = doc = candidate_doc
-        self.analysis_panel.set_document(doc)
-        self.tabs.setCurrentWidget(self.analysis_panel)
-        self.log.appendPlainText(
-            "Metadata updated: " + ", ".join(sorted(changes))
-            + f" (working revision {owner.revision})"
+        MainWindow._refresh_after_transaction(
+            self,
+            owner,
+            candidate_doc,
+            tick,
+            show_analysis=True,
+            message=(
+                "Metadata updated: "
+                + ", ".join(sorted(changes))
+                + f" (working revision {owner.revision})"
+            ),
         )
-        self.batch_runner.set_active_document(doc)
-        self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}" +
-                            (" *" if owner.dirty else ""))
-        if not self._prepare_live_playback(doc):
-            apply_soundfont_stack(doc, SoundFontStack())
-            doc.brief_text = to_brief(doc)
-        self.viewport_tabs.set_document(doc)
-        self.channel_panel.set_document(doc)
-        self.analysis_panel.set_document(doc)
-        self._refresh_diagnostics()
-        sec = tick_to_seconds(tick, doc.tempo_map, doc.ticks_per_beat)
-        self._seek_playback(min(doc.duration_seconds, max(0.0, sec)))
-        self._update_patch_controls()
 
     def _save_midi_as(self) -> bool:
         if not self._patch_allowed():
@@ -907,12 +1698,25 @@ class MainWindow(QMainWindow):
         if not self._patch_allowed():
             return False
         owner = self._working_midi
-        if not owner.dirty:
+        if (
+            not owner.dirty
+            and not owner.can_undo
+            and not owner.can_redo
+        ):
             return True
+
         revision = owner.revision
+
+        prompt = (
+            "Discard unsaved changes, restore the last saved "
+            "composition, and clear editing history?"
+            if owner.dirty
+            else "Clear the retained editing history?"
+        )
+
         answer = QMessageBox.question(
             self, "Revert to Saved",
-            "Discard unsaved changes and restore the last saved composition?",
+            prompt,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
         )
@@ -936,23 +1740,18 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Revert to Saved", str(exc))
             return False
         if not changed:
+            self._update_patch_controls()
             return True
 
-        self.active_doc = doc = candidate_doc
-        self._acoustic_diagnostics = []
-        self.batch_runner.set_active_document(doc)
-        self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}" + (" *" if owner.dirty else ""))
-        if not self._prepare_live_playback(doc):
-            apply_soundfont_stack(doc, SoundFontStack())
-            doc.brief_text = to_brief(doc)
-        self.viewport_tabs.set_document(doc)
-        self.channel_panel.set_document(doc)
-        self.analysis_panel.set_document(doc)
-        self._refresh_diagnostics()
-        sec = tick_to_seconds(tick, doc.tempo_map, doc.ticks_per_beat)
-        self._seek_playback(min(doc.duration_seconds, max(0.0, sec)))
-        self._update_patch_controls()
-        self.log.appendPlainText(f"Restored saved MIDI: {owner.source_path}")
+        MainWindow._refresh_after_transaction(
+            self,
+            owner,
+            candidate_doc,
+            tick,
+            message=(
+                f"Restored saved MIDI: {owner.source_path}"
+            ),
+        )
         return True
 
     def _confirm_discard_edits(self) -> bool:
@@ -999,6 +1798,7 @@ class MainWindow(QMainWindow):
             changed = owner.edit(
                 lambda midi: substitute_program(midi, channel, program),
                 validate=validate,
+                label="Change Instrument",
             )
         except Exception as exc:
             QMessageBox.warning(self, "Instrument change", str(exc))
@@ -1006,20 +1806,12 @@ class MainWindow(QMainWindow):
         if not changed:
             return
 
-        self.active_doc = doc = candidate_doc
-        self._acoustic_diagnostics = []
-        self.batch_runner.set_active_document(doc)
-        self.setWindowTitle(f"MIDI Studio — {owner.source_path.name}" + (" *" if owner.dirty else ""))
-        if not self._prepare_live_playback(doc):
-            apply_soundfont_stack(doc, SoundFontStack())
-            doc.brief_text = to_brief(doc)
-        self.viewport_tabs.set_document(doc)
-        self.channel_panel.set_document(doc)
-        self.analysis_panel.set_document(doc)
-        self._refresh_diagnostics()
-        sec = tick_to_seconds(tick, doc.tempo_map, doc.ticks_per_beat)
-        self._seek_playback(min(doc.duration_seconds, max(0.0, sec)))
-        self._update_patch_controls()
+        MainWindow._refresh_after_transaction(
+            self,
+            owner,
+            candidate_doc,
+            tick,
+        )
 
     def _toggle_play_pause(self) -> None:
         if (self._load_thread is not None or self.active_doc is None or not self.live_player.available
@@ -1113,6 +1905,12 @@ class MainWindow(QMainWindow):
         bar = int(total_beats // beats_per_bar) + 1
         beat = int(total_beats % beats_per_bar) + 1
         return bar, beat
+
+    def _on_performance_gain_changed(self, gain: float) -> None:
+        # Update the authoritative transport and its mirror
+        # without re-emitting another user gain request.
+        self.transport.set_gain(gain)
+        self._on_transport_gain_changed(gain)
 
     def _on_transport_gain_changed(self, gain: float) -> None:
         if abs(self.render_tabs.gain.value() - gain) > 1e-4:
@@ -1350,6 +2148,9 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard_edits():
             event.ignore()
             return
+
+        self.viewport_tabs.performance_window.close()
+
         self._sync_timer.stop()
         self.live_player.shutdown()
         self.render_tabs.save_settings()

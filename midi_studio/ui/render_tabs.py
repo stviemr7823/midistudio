@@ -148,7 +148,7 @@ class RenderTabsController(QObject):
         lay = QHBoxLayout()
         outer.addLayout(lay)
 
-        self.reverb_on = QGroupBox("Native reverb")
+        self.reverb_on = QGroupBox("Reverb")
         self.reverb_on.setCheckable(True)
         self.reverb_on.setChecked(True)
         rf = QFormLayout(self.reverb_on)
@@ -209,13 +209,17 @@ class RenderTabsController(QObject):
         ):
             widget.valueChanged.connect(lambda _val: self.synth_config_changed.emit())
 
+        # Advanced effects remain constructed and connected.
+        # Their configuration is available via View > Audio Effects.
+        self.advanced_effects_panel = QWidget(w)
+        advanced_layout = QVBoxLayout(self.advanced_effects_panel)
         reverb_panel = QGroupBox("Reverberation")
+        advanced_layout.addWidget(reverb_panel)
         rl = QVBoxLayout(reverb_panel)
         self.reverb_engine = QComboBox()
         for label, key in (("Native", None), ("GVerb", "gverb"), ("Plate", "plate"), ("TAP", "tap_reverb")):
             self.reverb_engine.addItem(label, key)
         rl.addWidget(self.reverb_engine)
-        rl.addWidget(self.reverb_on)
         self.alternative_panel = QWidget()
         alt = QVBoxLayout(self.alternative_panel)
         from midi_studio.ui.audio_effects import REVERB_PROFILES
@@ -227,7 +231,7 @@ class RenderTabsController(QObject):
         alt.addWidget(QLabel("Alternative reverb: live playback only"))
         alt.addStretch(1)
         rl.addWidget(self.alternative_panel)
-        lay.addWidget(reverb_panel, 1)
+        lay.addWidget(self.reverb_on, 1)
         lay.addWidget(self.chorus_on, 1)
         self.acoustic_summary = QLabel()
         self.acoustic_summary.setWordWrap(True)
@@ -235,7 +239,8 @@ class RenderTabsController(QObject):
         footer = QHBoxLayout()
         footer.addWidget(self.acoustic_configure)
         footer.addWidget(self.acoustic_summary, 1)
-        outer.addLayout(footer)
+        advanced_layout.addLayout(footer)
+        self.advanced_effects_panel.hide()
         self.refresh_acoustic_summary()
         return w
 
@@ -247,8 +252,11 @@ class RenderTabsController(QObject):
             self.acoustic_summary.setText("Invalid saved configuration. Open Audio Effects to recover.")
             return
         self.reverb_engine.setCurrentIndex(self.reverb_engine.findData(c.reverb))
-        self.reverb_on.setVisible(c.reverb is None)
+        # Native settings remain visible in the compact workspace.
+        # Do not change the selected engine or saved configuration.
+        self.reverb_on.setVisible(True)
         self.alternative_panel.setVisible(c.reverb is not None)
+        self.advanced_effects_panel.hide()
         self.acoustic_preset.clear()
         self.acoustic_preset.addItem("Custom / saved configuration", None)
         profiles = {name: profile for name, profile in REVERB_PROFILES.items() if profile.reverb == c.reverb and c.reverb is not None}

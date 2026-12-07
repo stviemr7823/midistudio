@@ -28,12 +28,20 @@ class TransportBar(QFrame):
     camera_mode_changed = Signal(str)
     gain_changed = Signal(float)
 
+    enabled_state_changed = Signal(bool)
+    duration_changed = Signal(float)
+    playing_state_changed = Signal(bool)
+    position_changed = Signal(float, int, int)
+    gain_state_changed = Signal(float)
+
     def __init__(self) -> None:
         super().__init__()
         self.setFrameShape(QFrame.Shape.StyledPanel)
 
         self._duration_sec: float = 0.0
         self._scrubbing: bool = False
+        self._playing_state = False
+        self._position_state = (0.0, 1, 1)
 
         self.play_btn = QPushButton("Play")
         self.stop_btn = QPushButton("Stop")
@@ -129,15 +137,22 @@ class TransportBar(QFrame):
         self.play_btn.setEnabled(enabled)
         self.stop_btn.setEnabled(enabled)
         self.scrubber.setEnabled(enabled)
+        self.enabled_state_changed.emit(enabled)
 
     def set_duration(self, duration_sec: float) -> None:
         self._duration_sec = max(0.0, duration_sec)
+        self.duration_changed.emit(self._duration_sec)
         self.set_position(0.0, 1, 1)
 
     def set_playing(self, playing: bool) -> None:
+        self._playing_state = bool(playing)
         self.play_btn.setText("Pause" if playing else "Play")
+        self.playing_state_changed.emit(self._playing_state)
 
     def set_position(self, current_sec: float, bar: int, beat: int) -> None:
+        self._position_state = (
+            float(current_sec), int(bar), int(beat)
+        )
         self.time_lbl.setText(f"{_fmt_time(current_sec)} / {_fmt_time(self._duration_sec)}")
         self.bar_lbl.setText(f"Bar {bar}:{beat}")
         if not self._scrubbing and self._duration_sec > 0.0:
@@ -145,6 +160,13 @@ class TransportBar(QFrame):
             self.scrubber.blockSignals(True)
             self.scrubber.setValue(int(round(ratio * 1000)))
             self.scrubber.blockSignals(False)
+
+        elif not self._scrubbing:
+            self.scrubber.setValue(0)
+
+        self.position_changed.emit(
+            *self._position_state
+        )
 
     def _on_press(self) -> None:
         self._scrubbing = True
@@ -164,8 +186,55 @@ class TransportBar(QFrame):
         self.gain_slider.setValue(int(round(clamped * 100)))
         self.gain_slider.blockSignals(False)
         self.gain_lbl.setText(f"Gain {clamped:.2f}")
+        self.gain_state_changed.emit(clamped)
 
     def _on_gain_slider_changed(self, value: int) -> None:
         gain = value / 100.0
         self.gain_lbl.setText(f"Gain {gain:.2f}")
         self.gain_changed.emit(gain)
+        self.gain_state_changed.emit(gain)
+
+    def mirror_state_to(self, target):
+        """Synchronize a secondary transport presentation.
+
+        Connections are one-way. User requests from the
+        secondary bar are wired separately by MainWindow.
+        """
+
+        if target is self:
+            raise ValueError("Cannot mirror transport to itself")
+
+        self.enabled_state_changed.connect(
+            target.set_enabled_state
+        )
+
+        self.duration_changed.connect(
+            target.set_duration
+        )
+
+        self.playing_state_changed.connect(
+            target.set_playing
+        )
+
+        self.position_changed.connect(
+            target.set_position
+        )
+
+        self.gain_state_changed.connect(
+            target.set_gain
+        )
+
+        # Initialize the target from current state.
+        target.set_enabled_state(
+            self.play_btn.isEnabled()
+        )
+
+        target.set_duration(self._duration_sec)
+
+        target.set_playing(self._playing_state)
+
+        target.set_position(*self._position_state)
+
+        target.set_gain(
+            self.gain_slider.value() / 100.0
+        )

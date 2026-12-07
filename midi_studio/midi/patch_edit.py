@@ -126,5 +126,6 @@ def set_channel_patch(
     return document.edit(
         lambda midi: substitute_program(
             midi, channel, program
-        )
+        ),
+        label="Change Instrument",
     )

@@ -18,6 +18,7 @@ from midi_studio.ui.viewport_pitch import PitchViewport
 from midi_studio.ui.viewport_melodic import MelodicViewport
 from midi_studio.ui.viewport_rhythm import RhythmViewport
 from midi_studio.ui.viewport_harmony import HarmonyViewport
+from midi_studio.ui.performance_window import PerformanceWindow
 
 
 class TabbedViewport3D(QWidget):
@@ -68,6 +69,12 @@ class TabbedViewport3D(QWidget):
 
         self.harmony_view = HarmonyViewport()
         self._add_view("harmony", "Harmony", self.harmony_view)
+
+        # The Performance Editor is an independent window,
+        # but remains a recipient of shared viewport state.
+        self.performance_window = PerformanceWindow(self)
+        self.performance_view = self.performance_window.workspace
+        self._views.append(self.performance_view)
 
         self.pitch_mode_combo = QComboBox(self)
         self.pitch_mode_combo.addItem(
@@ -133,9 +140,11 @@ class TabbedViewport3D(QWidget):
         elif index == 2:
             stack_index = self.stack.indexOf(self.rhythm_view)
             mode_id = "rhythm"
-        else:
+        elif index == 3:
             stack_index = self.stack.indexOf(self.harmony_view)
             mode_id = "harmony"
+        else:
+            return
 
         self.harmony_view.set_active(mode_id == "harmony")
         self.stack.setCurrentIndex(stack_index)
@@ -155,6 +164,10 @@ class TabbedViewport3D(QWidget):
             self.tab_bar.setCurrentIndex(3)
             return
 
+        if mode_or_id in ("performance", "Performance"):
+            self.open_performance_editor()
+            return
+
         for index in range(self.pitch_mode_combo.count()):
             if mode_or_id in (
                 self.pitch_mode_combo.itemData(index),
@@ -164,6 +177,9 @@ class TabbedViewport3D(QWidget):
                 self.tab_bar.setCurrentIndex(1)
                 return
 
+    def open_performance_editor(self):
+        self.performance_window.open_editor()
+
     def _dispatch(self, method, *args, **kwargs):
         for view in self._views:
             handler = getattr(view, method, None)
@@ -172,6 +188,21 @@ class TabbedViewport3D(QWidget):
 
     def set_document(self, doc):
         self._dispatch("set_document", doc)
+
+    def refresh_document(self, doc):
+        """Refresh an edited revision in all views."""
+
+        for view in self._views:
+            if view is self.performance_view:
+                view.refresh_document(doc)
+
+            else:
+                handler = getattr(
+                    view, "set_document", None
+                )
+
+                if callable(handler):
+                    handler(doc)
 
     def refresh_harmony_annotations(self):
         self.harmony_view.refresh_annotations()

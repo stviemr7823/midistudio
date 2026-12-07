@@ -132,4 +132,9 @@ def edit_metadata(document: WorkingMidi, changes: Mapping[str, str]) -> bool:
     effective = _changes(midi, changes)
     if not effective:
         return False
-    return document.edit(lambda candidate: update_metadata(candidate, effective))
+    return document.edit(
+        lambda candidate: update_metadata(
+            candidate, effective
+        ),
+        label="Edit Composition Metadata",
+    )

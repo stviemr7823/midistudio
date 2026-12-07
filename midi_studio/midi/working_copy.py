@@ -77,6 +77,12 @@ def _observe_target(path: Path):
     return (*identity(after), digest)
 
 
+@dataclass(frozen=True, slots=True)
+class _HistoryEntry:
+    label: str
+    content: bytes
+
+
 class WorkingMidi:
     """One independently owned, editable MIDI document.
 
@@ -89,7 +95,21 @@ class WorkingMidi:
         source_path: str | Path,
         *,
         cache_root: str | Path | None = None,
+        history_limit: int = 64,
+        history_bytes: int = 32 * 1024 * 1024,
     ):
+        if type(history_limit) is not int or history_limit < 0:
+            raise ValueError("Invalid transaction history limit")
+
+        if type(history_bytes) is not int or history_bytes < 0:
+            raise ValueError("Invalid transaction history budget")
+
+        self._history_limit = history_limit
+        self._history_budget = history_bytes
+
+        self._undo_history: list[_HistoryEntry] = []
+        self._redo_history: list[_HistoryEntry] = []
+
         self._source_path = (
             Path(source_path).expanduser().resolve(strict=True)
         )
@@ -170,11 +190,197 @@ class WorkingMidi:
         self._require_open()
         return _digest(self._working_path)
 
+    @property
+    def can_undo(self) -> bool:
+        return not self._closed and bool(self._undo_history)
+
+    @property
+    def can_redo(self) -> bool:
+        return not self._closed and bool(self._redo_history)
+
+    @property
+    def undo_label(self) -> str | None:
+        if not self.can_undo:
+            return None
+
+        return self._undo_history[-1].label
+
+    @property
+    def redo_label(self) -> str | None:
+        if not self.can_redo:
+            return None
+
+        return self._redo_history[-1].label
+
+    @property
+    def undo_depth(self) -> int:
+        return len(self._undo_history)
+
+    @property
+    def redo_depth(self) -> int:
+        return len(self._redo_history)
+
+    @property
+    def history_bytes(self) -> int:
+        return sum(
+            len(entry.content)
+            for entry in (
+                self._undo_history + self._redo_history
+            )
+        )
+
+    def _bounded_history(self, undo, redo):
+        """Prepare bounded histories without changing live state.
+
+        Oldest undo entries are discarded first. Redo entries
+        furthest from the current revision are discarded next.
+        """
+
+        undo = list(undo)
+        redo = list(redo)
+
+        retained = sum(
+            len(entry.content)
+            for entry in undo + redo
+        )
+
+        while (
+            len(undo) + len(redo) > self._history_limit
+            or retained > self._history_budget
+        ):
+            if undo:
+                removed = undo.pop(0)
+            elif redo:
+                removed = redo.pop(0)
+            else:
+                break
+
+            retained -= len(removed.content)
+
+        return undo, redo
+
+    def _clear_history(self) -> None:
+        self._undo_history.clear()
+        self._redo_history.clear()
+
+    def _validate_history_content(
+        self,
+        content: bytes,
+        validate: Callable[[Path], None] | None,
+    ) -> None:
+        """Validate retained content before exact-byte restoration."""
+
+        with tempfile.TemporaryDirectory(
+            prefix="history-candidate-",
+            dir=self._working_path.parent,
+        ) as temporary:
+            candidate = Path(temporary) / "candidate.mid"
+
+            candidate.write_bytes(content)
+
+            mido.MidiFile(str(candidate))
+
+            if validate is not None:
+                validate(candidate)
+
+            if candidate.read_bytes() != content:
+                raise RuntimeError(
+                    "History validator modified candidate"
+                )
+
+    def _restore_history(
+        self,
+        *,
+        undo: bool,
+        validate: Callable[[Path], None] | None,
+    ) -> bool:
+        self._require_open()
+
+        origin = (
+            self._undo_history
+            if undo
+            else self._redo_history
+        )
+
+        if not origin:
+            return False
+
+        entry = origin[-1]
+
+        current = self._working_path.read_bytes()
+
+        opposite = _HistoryEntry(
+            entry.label,
+            current,
+        )
+
+        if undo:
+            next_undo = self._undo_history[:-1]
+
+            next_redo = (
+                self._redo_history + [opposite]
+            )
+        else:
+            next_undo = (
+                self._undo_history + [opposite]
+            )
+
+            next_redo = self._redo_history[:-1]
+
+        next_undo, next_redo = self._bounded_history(
+            next_undo,
+            next_redo,
+        )
+
+        self._validate_history_content(
+            entry.content,
+            validate,
+        )
+
+        # Publication is the commit point.
+        # No live history changes precede it.
+        _atomic_write(
+            self._working_path,
+            entry.content,
+        )
+
+        self._undo_history = next_undo
+        self._redo_history = next_redo
+
+        self._revision += 1
+
+        return True
+
+    def undo(
+        self,
+        *,
+        validate: Callable[[Path], None] | None = None,
+    ) -> bool:
+        """Restore the previous retained musical state."""
+
+        return self._restore_history(
+            undo=True,
+            validate=validate,
+        )
+
+    def redo(
+        self,
+        *,
+        validate: Callable[[Path], None] | None = None,
+    ) -> bool:
+        """Restore the next retained musical state."""
+
+        return self._restore_history(
+            undo=False,
+            validate=validate,
+        )
+
     def edit(
         self,
         transform: Callable[[mido.MidiFile], None],
         *,
         validate: Callable[[Path], None] | None = None,
+        label: str = "MIDI Edit",
     ) -> bool:
         """Commit a validated transformation.
 
@@ -183,6 +389,13 @@ class WorkingMidi:
         The optional validator may reject a candidate by raising.
         """
         self._require_open()
+
+        if not isinstance(label, str):
+            raise ValueError("History label must be text")
+
+        label = label.strip() or "MIDI Edit"
+
+        previous_content = self._working_path.read_bytes()
 
         midi = mido.MidiFile(str(self._working_path))
         transform(midi)
@@ -195,17 +408,35 @@ class WorkingMidi:
 
             midi.save(str(candidate))
 
+            content = candidate.read_bytes()
+
             mido.MidiFile(str(candidate))
 
             if validate is not None:
                 validate(candidate)
 
-            content = candidate.read_bytes()
+            if candidate.read_bytes() != content:
+                raise RuntimeError(
+                    "Edit validator modified candidate"
+                )
 
-            if content == self._working_path.read_bytes():
+            if content == previous_content:
                 return False
 
+            next_undo, next_redo = self._bounded_history(
+                self._undo_history + [
+                    _HistoryEntry(
+                        label,
+                        previous_content,
+                    )
+                ],
+                [],
+            )
+
             _atomic_write(self._working_path, content)
+
+        self._undo_history = next_undo
+        self._redo_history = next_redo
 
         self._revision += 1
         return True
@@ -217,15 +448,18 @@ class WorkingMidi:
         original = self._saved_content
 
         if original == self._working_path.read_bytes():
+            self._clear_history()
             return False
 
-        if validate is not None:
-            with tempfile.TemporaryDirectory(dir=self._working_path.parent) as directory:
-                candidate = Path(directory) / "candidate.mid"
-                candidate.write_bytes(original)
-                mido.MidiFile(str(candidate))
-                validate(candidate)
+        self._validate_history_content(
+            original,
+            validate,
+        )
+
         _atomic_write(self._working_path, original)
+
+        self._clear_history()
+
         self._revision += 1
 
         return True
@@ -354,6 +588,9 @@ class WorkingMidi:
     def close(self) -> None:
         if not self._closed:
             self._workspace.cleanup()
+
+            self._clear_history()
+
             self._closed = True
 
     def __enter__(self) -> WorkingMidi:

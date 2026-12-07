@@ -440,6 +440,27 @@ class LiveFluidPlayer(QObject):
                 f"Playback seek failed at tick {target}"
             )
 
+    def restore_paused_position(self, tick: int) -> bool:
+        """Retain a paused position without starting playback.
+
+        The revised MIDI must already be successfully
+        loaded. The native player remains stopped.
+        """
+
+        if (
+            self._is_playing
+            or self._lib is None
+            or self._player is None
+            or self._midi_path is None
+        ):
+            return False
+
+        self._retained_tick = max(0, int(tick))
+
+        self._is_paused = True
+
+        return True
+
     def current_tick(self) -> int:
         if not self._is_playing:
             return getattr(self, "_retained_tick", 0)
