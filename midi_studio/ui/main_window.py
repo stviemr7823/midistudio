@@ -336,11 +336,16 @@ class MainWindow(QMainWindow):
 
         self.summary_act = analysis_menu.addAction("Summary…", lambda: self.show_analysis_context("summary"))
         self.detail_act = analysis_menu.addAction("Detailed Report…", lambda: self.show_analysis_context("detail"))
+        self.inspection_act = analysis_menu.addAction(
+            "MIDI Inspection…",
+            lambda: self.show_analysis_context("inspection"),
+        )
         analysis_menu.addSeparator()
         self.rerun_act = analysis_menu.addAction("Re-run Analysis…", self._rerun_analysis)
         analysis_menu.aboutToShow.connect(self._update_analysis_menu)
         self.summary_act.setEnabled(False)
         self.detail_act.setEnabled(False)
+        self.inspection_act.setEnabled(False)
         self.rerun_act.setEnabled(False)
 
         help_menu = menu_bar.addMenu("&Help")
@@ -520,6 +525,17 @@ class MainWindow(QMainWindow):
 
         workspace.point_source_requested.connect(self._load_point_source)
         workspace.point_edit_requested.connect(self._edit_tempo_point)
+
+        performance_window.event_map_view.tempo_edit_requested.connect(
+            self._edit_event_map_tempo
+        )
+
+        performance_window.event_map_view.controller_edit_requested.connect(
+            self._edit_event_map_controller
+        )
+        performance_window.event_map_view.program_edit_requested.connect(
+            self._edit_event_map_program
+        )
 
         workspace.contour_begin_requested.connect(
             self._begin_contour_transaction
@@ -909,9 +925,21 @@ class MainWindow(QMainWindow):
             MainWindow._update_history_controls(self)
 
         if hasattr(self, "_tempo_pending"):
-            self.viewport_tabs.performance_window.workspace.set_tempo_edit_allowed(
-                MainWindow._history_allowed(self)
+            performance_window = (
+                self.viewport_tabs.performance_window
             )
+
+            allowed = MainWindow._history_allowed(self)
+
+            performance_window.workspace.set_tempo_edit_allowed(
+                allowed
+            )
+
+            if hasattr(performance_window, "event_map_view"):
+
+                performance_window.event_map_view.set_tempo_edit_allowed(
+                    allowed
+                )
 
     def _history_allowed(self):
         if self._patch_allowed():
@@ -1197,6 +1225,452 @@ class MainWindow(QMainWindow):
         workspace.set_tempo_preview(plan.proposed_events, "Point preview")
         if commit:
             MainWindow._apply_tempo_transaction(self)
+
+    def _edit_event_map_tempo(self, request):
+        """Apply a selected explicit Event Map tempo declaration."""
+
+        import mido
+
+        from midi_studio.midi.tempo_points import (
+            explicit_tempo_points,
+            plan_move_tempo_point,
+        )
+
+        performance_window = (
+            self.viewport_tabs.performance_window
+        )
+
+        view = performance_window.event_map_view
+
+        owner = self._working_midi
+
+        if (
+            owner is None
+            or not MainWindow._history_allowed(self)
+        ):
+
+            view.status.setText(
+                "Tempo editing unavailable"
+            )
+
+            return False
+
+        try:
+
+            document, fingerprint, item, bpm = request
+
+            if (
+                document is not self.active_doc
+                or document is not view._document
+                or fingerprint != owner.fingerprint
+                or fingerprint != view._source_fingerprint
+                or view.canvas.event_map is None
+                or view.canvas.selected_identity != item.identity
+                or item.family != "tempo"
+            ):
+
+                raise RuntimeError(
+                    "Event Map selection expired"
+                )
+
+            if view.canvas.event_map.event(
+                item.identity
+            ) != item:
+
+                raise RuntimeError(
+                    "Event Map source expired"
+                )
+
+            revision = owner.revision
+
+            midi = mido.MidiFile(
+                str(owner.working_path)
+            )
+
+            points = explicit_tempo_points(midi)
+
+            target = next(
+                (
+                    point for point in points
+
+                    if (
+                        (point.track, point.index)
+                        == item.identity
+
+                        and point.tick == item.tick
+
+                        and point.tempo
+                        == item.event.value("tempo")
+                    )
+                ),
+                None,
+            )
+
+            if target is None:
+
+                raise RuntimeError(
+                    "Selected tempo no longer exists"
+                )
+
+            plan = plan_move_tempo_point(
+                midi,
+                target,
+                bpm=bpm,
+            )
+
+            if not plan.changed:
+
+                view.status.setText(
+                    "No tempo change"
+                )
+
+                return False
+
+            if (
+                owner is not self._working_midi
+                or owner.revision != revision
+                or owner.fingerprint != fingerprint
+            ):
+
+                raise RuntimeError(
+                    "Working document changed"
+                )
+
+        except Exception as exc:
+
+            view.status.setText(
+                f"Tempo edit rejected: {exc}"
+            )
+
+            return False
+
+        canvas = view.canvas
+
+        navigation = (
+            canvas.zoom,
+            canvas.start_tick,
+            view.scroll.verticalScrollBar().value(),
+        )
+
+        identity = item.identity
+
+        self._tempo_pending = (
+            owner,
+            revision,
+            fingerprint,
+            None,
+            plan,
+            "Edit Tempo Event",
+        )
+
+        changed = MainWindow._apply_tempo_transaction(
+            self
+        )
+
+        if not changed:
+
+            self._tempo_pending = None
+
+            view.status.setText(
+                "Tempo edit not applied"
+            )
+
+            return False
+
+        # The shared transaction refresh normally
+        # invalidates the map through set_document().
+        # Explicitly check the source before restoring
+        # the user's inspection context.
+
+        if (
+            view._document is not self.active_doc
+            or view._source_fingerprint != owner.fingerprint
+        ):
+
+            view.invalidate_document(
+                self.active_doc
+            )
+
+        view.ensure_loaded()
+
+        if view.canvas.event_map is not None:
+
+            zoom, start, vertical = navigation
+
+            view.canvas.set_zoom(zoom)
+            view.canvas.set_start_tick(start)
+
+            # Tempo modification does not move or insert
+            # an event. Confirm its identity nonetheless.
+
+            try:
+
+                updated = view.canvas.event_map.event(
+                    identity
+                )
+
+            except KeyError:
+
+                updated = None
+
+            if (
+                updated is not None
+                and updated.family == "tempo"
+                and updated.tick == target.tick
+                and updated.event.value("tempo")
+                    == plan.new_tempo
+            ):
+
+                view._show_candidates((updated,))
+
+                view.canvas.select_identity(
+                    updated.identity
+                )
+
+            view.scroll.verticalScrollBar().setValue(
+                vertical
+            )
+
+        return True
+
+    def _edit_event_map_controller(self, request):
+        return MainWindow._edit_event_map_value(self, request, "control_change")
+
+    def _edit_event_map_program(self, request):
+        return MainWindow._edit_event_map_value(self, request, "program_change")
+
+    def _edit_event_map_value(self, request, message_type):
+        """Commit an exact controller or program declaration."""
+
+        import mido
+
+        from hashlib import sha256
+
+        from midi_studio.midi.inspection.controller_edit import (
+            plan_controller_edit,
+            apply_controller_edit,
+        )
+
+        from midi_studio.midi.inspection.program_edit import (
+            plan_program_edit, apply_program_edit,
+        )
+
+        is_program = message_type == "program_change"
+        planner = plan_program_edit if is_program else plan_controller_edit
+        applier = apply_program_edit if is_program else apply_controller_edit
+        kind = "Program" if is_program else "Controller"
+
+        view = (
+            self.viewport_tabs.performance_window.event_map_view
+        )
+
+        owner = self._working_midi
+
+        if (
+            owner is None
+            or not MainWindow._history_allowed(self)
+        ):
+
+            view.status.setText(
+                f"{kind} editing unavailable"
+            )
+
+            return False
+
+        try:
+
+            document, fingerprint, item, value = request
+
+            if (
+                document is not self.active_doc
+                or document is not view._document
+                or fingerprint != owner.fingerprint
+                or fingerprint != view._source_fingerprint
+                or view.canvas.event_map is None
+                or view.canvas.selected_identity
+                    != item.identity
+            ):
+
+                raise RuntimeError(
+                    "Event Map selection expired"
+                )
+
+            if item.event.message_type != message_type:
+                raise ValueError("Incorrect event type")
+
+            if view.canvas.event_map.event(
+                item.identity
+            ) != item:
+
+                raise RuntimeError(
+                    "Event Map source expired"
+                )
+
+            revision = owner.revision
+
+            if sha256(
+                owner.working_path.read_bytes()
+            ).hexdigest() != fingerprint:
+
+                raise RuntimeError(
+                    "Working MIDI has changed"
+                )
+
+            midi = mido.MidiFile(
+                str(owner.working_path)
+            )
+
+            plan = planner(
+                midi,
+                item.event,
+                value,
+            )
+
+            if not plan.changed:
+                return False
+
+            if (
+                owner is not self._working_midi
+                or owner.revision != revision
+                or owner.fingerprint != fingerprint
+                or not MainWindow._history_allowed(self)
+            ):
+
+                raise RuntimeError(
+                    "Working document changed"
+                )
+
+        except Exception as exc:
+
+            view.status.setText(
+                f"{kind} edit rejected: {exc}"
+            )
+
+            return False
+
+        canvas = view.canvas
+
+        navigation = (
+            canvas.zoom,
+            canvas.start_tick,
+            view.scroll.verticalScrollBar().value(),
+        )
+
+        identity = item.identity
+
+        tick = self.live_player.current_tick()
+
+        candidate_doc = None
+
+        def validate(candidate):
+
+            nonlocal candidate_doc
+
+            candidate_doc = analyze_midi(
+                candidate,
+                sf_stack=self.sf_stack,
+            )
+
+            candidate_doc.filepath = owner.working_path
+            candidate_doc.display_path = owner.source_path
+            candidate_doc.prepared_analysis = None
+
+            candidate_doc.brief_text = to_brief(
+                candidate_doc
+            )
+
+        try:
+
+            changed = owner.edit(
+                lambda candidate: applier(
+                    candidate, plan
+                ),
+                validate=validate,
+                label=plan.label,
+            )
+
+        except Exception as exc:
+
+            view.status.setText(
+                f"{kind} edit rejected: {exc}"
+            )
+
+            return False
+
+        if not changed:
+            return False
+
+        self._tempo_pending = None
+        self._contour_source = None
+
+        MainWindow._cancel_dynamics_transaction(self)
+
+        MainWindow._refresh_after_transaction(
+            self,
+            owner,
+            candidate_doc,
+            tick,
+            message=plan.label,
+        )
+
+        if (
+            view._document is not self.active_doc
+            or view._source_fingerprint != owner.fingerprint
+        ):
+
+            view.invalidate_document(
+                self.active_doc
+            )
+
+        view.ensure_loaded()
+
+        if view.canvas.event_map is not None:
+
+            zoom, start, vertical = navigation
+
+            view.canvas.set_zoom(zoom)
+            view.canvas.set_start_tick(start)
+
+            try:
+
+                updated = view.canvas.event_map.event(
+                    identity
+                )
+
+            except KeyError:
+
+                updated = None
+
+            if (
+                updated is not None
+                and updated.family == item.family
+                and updated.tick == item.tick
+                and updated.event.message_type
+                    == message_type
+                and updated.event.channel
+                    == item.event.channel
+                and updated.event.midi_port
+                    == item.event.midi_port
+                and (
+                    updated.event.value("program") == plan.new_value
+                    if is_program else (
+                        updated.event.value("control") == plan.controller
+                        and updated.event.value("value") == plan.new_value
+                    )
+                )
+            ):
+
+                view._show_candidates((updated,))
+
+                view.canvas.select_identity(
+                    updated.identity
+                )
+
+            view.scroll.verticalScrollBar().setValue(
+                vertical
+            )
+
+        return True
 
     def _apply_tempo_transaction(self):
         from midi_studio.midi.tempo_edit import (
@@ -2064,6 +2538,7 @@ class MainWindow(QMainWindow):
         ready = self.active_doc is not None and self._load_thread is None
         self.summary_act.setEnabled(ready)
         self.detail_act.setEnabled(ready)
+        self.inspection_act.setEnabled(ready)
         self.rerun_act.setEnabled(self._patch_allowed())
 
     def _rerun_analysis(self):
@@ -2106,7 +2581,7 @@ class MainWindow(QMainWindow):
         # A review is a consumer of prepared evidence, never a request
         # to perform deterministic analysis implicitly.
         prepared = self.active_doc.prepared_analysis
-        if prepared is None:
+        if prepared is None and mode != "inspection":
             QMessageBox.information(
                 self, "Analysis Context",
                 "Prepared analysis is unavailable for this revision. "

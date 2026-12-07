@@ -215,7 +215,9 @@ def test_instrument_edit_enables_shared_undo(
         "Undo Change Instrument"
     )
 
-    assert editor.undo_act.text() == (
+    assert editor.undo_act.text() == "Undo"
+
+    assert editor.undo_act.toolTip() == (
         window.undo_act.text()
     )
 
@@ -239,8 +241,14 @@ def test_shared_undo_redo(window, owner, editor):
     assert window.redo_act.isEnabled()
     assert editor.redo_act.isEnabled()
 
-    assert editor.redo_act.text() == (
+    assert editor.redo_act.text() == "Redo"
+
+    assert editor.redo_act.toolTip() == (
         "Redo Change Instrument"
+    )
+
+    assert window.redo_act.text() == (
+        editor.redo_act.toolTip()
     )
 
     # Redo from the main application.
@@ -567,7 +575,9 @@ def test_editor_reopening_preserves_action_state(
 
     assert editor.undo_act.isEnabled()
 
-    assert editor.undo_act.text() == (
+    assert editor.undo_act.text() == "Undo"
+
+    assert editor.undo_act.toolTip() == (
         "Undo Change Instrument"
     )
 

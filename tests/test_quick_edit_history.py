@@ -444,7 +444,8 @@ def test_all_existing_edit_calls_have_labels():
         'midi/metadata.py': ['Edit Composition Metadata'],
         'midi/patch_edit.py': ['Change Instrument'],
         'ui/main_window.py': ['Edit Composition Metadata', 'Change Instrument',
-                              '@_apply_tempo_transaction', '@_apply_dynamics_transaction'],
+                              '@_apply_tempo_transaction', '@_apply_dynamics_transaction',
+                              '@_edit_event_map_value'],
     }
     for filename, labels in expected.items():
         tree = ast.parse((root / filename).read_text())
@@ -458,11 +459,36 @@ def test_all_existing_edit_calls_have_labels():
                 assert isinstance(label.value, str) and label.value.strip()
                 found.append(label.value)
                 continue
-            assert isinstance(label, ast.Name) and label.id == 'label'
             parent = parents[node]
             while not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 parent = parents[parent]
             assert filename == 'ui/main_window.py'
+
+            # The Event Map handler obtains its label from
+            # the validated controller or program edit plan.
+            if parent.name == '_edit_event_map_value':
+                assert isinstance(label, ast.Attribute)
+                assert label.attr == 'label'
+                assert isinstance(label.value, ast.Name)
+                assert label.value.id == 'plan'
+
+                assert any(
+                    isinstance(n, ast.Assign)
+                    and isinstance(n.value, ast.Call)
+                    and isinstance(n.value.func, ast.Name)
+                    and n.value.func.id == 'planner'
+                    and any(
+                        isinstance(t, ast.Name)
+                        and t.id == 'plan'
+                        for t in n.targets
+                    )
+                    for n in ast.walk(parent)
+                )
+
+                found.append('@' + parent.name)
+                continue
+
+            assert isinstance(label, ast.Name) and label.id == 'label'
             assert parent.name in ('_apply_tempo_transaction', '_apply_dynamics_transaction')
             # Both handlers unpack their operation label from a pending preview.
             assert any(isinstance(n, ast.Assign) and isinstance(n.value, ast.Name)

@@ -510,7 +510,7 @@ def test_noop_metadata_does_not_refresh(
     assert owner.revision == 0
 
 
-def test_refresh_has_four_production_callers():
+def test_refresh_has_seven_production_callers():
     path = (
         Path(__file__).resolve().parents[1]
         / "midi_studio/ui/main_window.py"
@@ -549,5 +549,6 @@ def test_refresh_has_four_production_callers():
         "_apply_metadata",
         "_apply_patch",
         "_apply_tempo_transaction",
+        "_edit_event_map_value",
         "_revert_midi",
     ]

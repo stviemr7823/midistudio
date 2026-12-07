@@ -2307,6 +2307,7 @@ class PerformanceViewport(QWidget):
     """Standalone Performance tab content."""
 
     viewport_changed = Signal()
+    event_map_document_changed = Signal(object)
     dynamics_point_source_requested = Signal()
     dynamics_point_edit_requested = Signal(object)
     dynamics_draw_begin_requested = Signal()
@@ -3858,6 +3859,7 @@ class PerformanceViewport(QWidget):
 
     def set_document(self, doc):
         self.canvas.set_document(doc)
+        self.event_map_document_changed.emit(doc)
         self._cancel_dynamics_preview()
         if doc is not None and self.edit_dynamics_points_button.isChecked() and self._tempo_edit_allowed:
             self.dynamics_point_source_requested.emit()

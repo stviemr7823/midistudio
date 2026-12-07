@@ -10,11 +10,13 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QToolButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from midi_studio.ui.transport_bar import TransportBar
+from midi_studio.ui.event_map_view import EventMapView
 
 from midi_studio.ui.viewport_performance import (
     PerformanceViewport,
@@ -100,7 +102,24 @@ class PerformanceWindow(QWidget):
         self.transport.layout().insertWidget(3, self.redo_button)
 
         self.workspace = PerformanceViewport(self)
-        layout.addWidget(self.workspace, 1)
+
+        self.event_map_view = EventMapView(self)
+
+        self.tabs = QTabWidget(self)
+
+        self.tabs.addTab(
+            self.workspace, "Performance"
+        )
+
+        self.tabs.addTab(
+            self.event_map_view, "Event Map"
+        )
+
+        layout.addWidget(self.tabs, 1)
+
+        self.workspace.event_map_document_changed.connect(
+            self.event_map_view.invalidate_document
+        )
 
         geometry = QSettings("midi_studio", "midi_studio").value(
             self.GEOMETRY_KEY
@@ -126,8 +145,11 @@ class PerformanceWindow(QWidget):
         undo_text,
         redo_text,
     ):
-        self.undo_act.setText(undo_text)
-        self.redo_act.setText(redo_text)
+        # Preserve concise transport button labels.
+        # The transaction description remains available
+        # in tooltips.
+        self.undo_act.setText("Undo")
+        self.redo_act.setText("Redo")
 
         self.undo_act.setToolTip(undo_text)
         self.redo_act.setToolTip(redo_text)

@@ -157,6 +157,9 @@ class _ContextWorker(QThread):
         self.products_warning = ""
 
     def run(self):
+        if self.mode == "inspection" and self.prepared is None:
+            return
+
         try:
             if self.mode == "rerun":
                 self.refreshed = prepare_analysis(self.path, self.database, force=True)
@@ -200,6 +203,47 @@ class _ContextWorker(QThread):
             self.review_error = str(exc)
         except Exception:
             self.review_error = "Unexpected review failure."
+
+
+def load_midi_inspection(path):
+    """Generate an independent deterministic MIDI report."""
+
+    from midi_studio.midi.inspection.session import (
+        MidiInspection,
+    )
+    from midi_studio.midi.inspection.report import (
+        build_report,
+    )
+    from midi_studio.midi.inspection.markdown_report import (
+        render_inspection_markdown,
+    )
+
+    inspection = MidiInspection.from_file(path)
+
+    return render_inspection_markdown(
+        build_report(inspection)
+    )
+
+
+class _InspectionWorker(QThread):
+    """Independent, read-only inspection of the working MIDI."""
+
+    def __init__(self, path, parent=None):
+        super().__init__(parent)
+
+        self.path = Path(path)
+        self.result = None
+        self.error = None
+
+    def run(self):
+        try:
+            self.result = load_midi_inspection(
+                self.path
+            )
+        except Exception as exc:
+            self.error = (
+                f"{type(exc).__name__}: {exc}"
+            )
 
 
 class _ReviewDocument(QTextDocument):
@@ -274,6 +318,10 @@ class AnalysisContextDialog(QDialog):
         self._summary_text = None
         self._json_text = None
 
+        self._inspection_text = None
+        self._inspection_busy = False
+        self._inspection_worker = None
+
         layout = QVBoxLayout(self)
 
         self.source_label = QLabel(self.path.name)
@@ -308,6 +356,20 @@ class AnalysisContextDialog(QDialog):
         self.detail_view.setReadOnly(True)
         self.detail_view.setPlaceholderText("Preparing detailed report...")
         self.tabs.addTab(self.detail_view, "Detailed Report")
+
+        self.inspection_view = QTextEdit()
+        self.inspection_view.setDocument(
+            _ReviewDocument(self.inspection_view)
+        )
+        self.inspection_view.setReadOnly(True)
+        self.inspection_view.setPlaceholderText(
+            "MIDI inspection is generated on selection."
+        )
+
+        self.tabs.addTab(
+            self.inspection_view, "MIDI Inspection"
+        )
+
         layout.addWidget(self.tabs, 1)
 
         buttons = QHBoxLayout()
@@ -329,10 +391,15 @@ class AnalysisContextDialog(QDialog):
 
         buttons.addWidget(self.close_btn)
         layout.addLayout(buttons)
-        self.tabs.currentChanged.connect(self._update_copy_state)
+        self.tabs.currentChanged.connect(self._tab_changed)
 
         if mode != "review":
-            self.tabs.setCurrentIndex(2 if mode in ("detail", "rerun") else 1)
+            if mode == "inspection":
+                self.tabs.setCurrentWidget(self.inspection_view)
+            else:
+                self.tabs.setCurrentIndex(
+                    2 if mode in ("detail", "rerun") else 1
+                )
             self.text.setPlainText("Select Musical Review from the Analysis menu to request an LM review.")
         self.worker = _ContextWorker(
             self.path,
@@ -374,7 +441,9 @@ class AnalysisContextDialog(QDialog):
         self._busy = False
 
         self.progress.hide()
-        self.close_btn.setEnabled(True)
+        self.close_btn.setEnabled(
+            not self._inspection_busy
+        )
 
         if self.worker.error is not None:
             self.status_label.setText(
@@ -386,8 +455,41 @@ class AnalysisContextDialog(QDialog):
             )
             return
 
+        if self.mode == "inspection" and self.worker.result is None:
+            self.summary_view.setPlainText(
+                "Prepared musical summary unavailable."
+            )
+            self.detail_view.setPlainText(
+                "Prepared musical analysis unavailable."
+            )
+            if self._inspection_busy:
+                self.status_label.setText(
+                    "Preparing MIDI inspection…"
+                )
+            else:
+                self.status_label.setText(
+                    "MIDI inspection complete."
+                    if self._inspection_text is not None
+                    else "MIDI inspection unavailable."
+                )
+            self._update_copy_state()
+            return
+
         self._analysis_ready()
         text, reused = self.worker.result
+        if self.mode == "inspection":
+            self.status_label.setText(
+                "Preparing MIDI inspection…"
+                if self._inspection_busy
+                else (
+                    "MIDI inspection complete."
+                    if self._inspection_text is not None
+                    else "MIDI inspection unavailable."
+                )
+            )
+            self._update_copy_state()
+            return
+
         if self.mode != "review":
             self.status_label.setText(("Deterministic analysis complete." if self.mode == "rerun" else
                                        "Prepared analysis.") + " " + self.worker.products_warning)
@@ -420,7 +522,10 @@ class AnalysisContextDialog(QDialog):
                 self.text.setPlainText(self._report_text)
         else:
             self.text.setPlainText("Musical review unavailable. See Summary or Detailed Report.")
-            self.tabs.setCurrentIndex(1 if self._summary_text is not None else 2)
+            if self.tabs.currentWidget() is not self.inspection_view:
+                self.tabs.setCurrentIndex(
+                    1 if self._summary_text is not None else 2
+                )
             if self._summary_text is None:
                 self.status_label.setText("Showing detailed analysis. " + reason)
 
@@ -430,10 +535,87 @@ class AnalysisContextDialog(QDialog):
             )
         self._update_copy_state()
 
+    def _tab_changed(self, *_):
+
+        if self.tabs.currentWidget() is self.inspection_view:
+            self._start_inspection()
+
+        self._update_copy_state()
+
+    def _start_inspection(self):
+
+        # The report belongs to the current modal dialog
+        # and its working MIDI document.
+        if self._inspection_worker is not None:
+            return
+
+        self._inspection_busy = True
+        self.close_btn.setEnabled(False)
+
+        self.inspection_view.setPlainText(
+            "Preparing MIDI inspection…"
+        )
+
+        self._inspection_worker = _InspectionWorker(
+            self.path, self
+        )
+
+        self._inspection_worker.finished.connect(
+            self._inspection_finished
+        )
+
+        self._inspection_worker.start()
+
+    def _inspection_finished(self):
+
+        worker = self._inspection_worker
+
+        self._inspection_busy = False
+
+        self.close_btn.setEnabled(
+            not self._busy
+        )
+
+        if worker.error is not None:
+
+            self._inspection_text = None
+
+            self.inspection_view.setPlainText(
+                "MIDI inspection unavailable.\n\n"
+                + worker.error
+            )
+
+        elif worker.result is not None:
+
+            self._inspection_text = worker.result
+
+            try:
+                _render_review(
+                    self.inspection_view,
+                    self._inspection_text,
+                )
+            except Exception:
+                self.inspection_view.setPlainText(
+                    self._inspection_text
+                )
+
+        if self.mode == "inspection":
+            self.status_label.setText(
+                "MIDI inspection complete."
+                if self._inspection_text is not None
+                else "MIDI inspection unavailable."
+            )
+
+        self._update_copy_state()
+
     def _active_text(self):
-        return (self._report_text, self._summary_text, self._detail_text)[
-            self.tabs.currentIndex()
-        ]
+
+        return (
+            self._report_text,
+            self._summary_text,
+            self._detail_text,
+            self._inspection_text,
+        )[self.tabs.currentIndex()]
 
     def _update_copy_state(self, *_):
         self.copy_btn.setEnabled(self._active_text() is not None)
@@ -473,15 +655,15 @@ class AnalysisContextDialog(QDialog):
         return output.commit()
 
     def accept(self):
-        if not self._busy:
+        if not self._busy and not self._inspection_busy:
             super().accept()
 
     def reject(self):
-        if not self._busy:
+        if not self._busy and not self._inspection_busy:
             super().reject()
 
     def closeEvent(self, event):
-        if self._busy:
+        if self._busy or self._inspection_busy:
             event.ignore()
             return
 
