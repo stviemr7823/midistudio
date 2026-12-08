@@ -340,6 +340,8 @@ class MainWindow(QMainWindow):
             "MIDI Inspection…",
             lambda: self.show_analysis_context("inspection"),
         )
+        self.musical_chat_act = analysis_menu.addAction("Musical Chat…", self.show_musical_chat)
+        self.musical_chat_act.setEnabled(False)
         analysis_menu.addSeparator()
         self.rerun_act = analysis_menu.addAction("Re-run Analysis…", self._rerun_analysis)
         analysis_menu.aboutToShow.connect(self._update_analysis_menu)
@@ -761,6 +763,7 @@ class MainWindow(QMainWindow):
 
         previous = self._working_midi
 
+        MainWindow._invalidate_musical_chat(self)
         self._working_midi = pending
         self._pending_working_midi = None
 
@@ -2020,6 +2023,7 @@ class MainWindow(QMainWindow):
         not be presented as evidence for the new revision.
         """
 
+        MainWindow._invalidate_musical_chat(self)
         was_paused = (
             self.live_player.is_paused is True
         )
@@ -2537,9 +2541,40 @@ class MainWindow(QMainWindow):
     def _update_analysis_menu(self):
         ready = self.active_doc is not None and self._load_thread is None
         self.summary_act.setEnabled(ready)
+        self.musical_chat_act.setEnabled(ready and self._working_midi is not None)
         self.detail_act.setEnabled(ready)
         self.inspection_act.setEnabled(ready)
         self.rerun_act.setEnabled(self._patch_allowed())
+
+    def _invalidate_musical_chat(self):
+        dialog = getattr(self, "_musical_chat_dialog", None)
+        if dialog is not None:
+            dialog.invalidate()
+            dialog.close()
+
+    def show_musical_chat(self):
+        owner = self._working_midi
+        if owner is None or self._load_thread is not None or self.active_doc is None:
+            return
+        dialog = getattr(self, "_musical_chat_dialog", None)
+        if dialog is not None:
+            if dialog._worker is not None or (dialog._valid and dialog.isVisible()):
+                dialog.show()
+                dialog.raise_()
+                dialog.activateWindow()
+                return
+            dialog.deleteLater()
+            self._musical_chat_dialog = None
+        try:
+            from midi_studio.inquiry.document import capture, DocumentSession
+            from midi_studio.ui.musical_chat import MusicalChatDialog
+            data, revision = capture(owner)
+            dialog = MusicalChatDialog(lambda: DocumentSession(data, revision),
+                                       revision, owner.source_path.name, self)
+            self._musical_chat_dialog = dialog
+            dialog.show()
+        except Exception:
+            QMessageBox.warning(self, "Musical Chat", "Unable to prepare the working composition.")
 
     def _rerun_analysis(self):
         if not self._patch_allowed():
@@ -2766,6 +2801,13 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
 
+        dialog = getattr(self, "_musical_chat_dialog", None)
+        if dialog is not None and dialog._worker is not None:
+            MainWindow._invalidate_musical_chat(self)
+            self.log.appendPlainText("Musical Chat is finishing its inquiry. Close again when it finishes.")
+            event.ignore()
+            return
+        MainWindow._invalidate_musical_chat(self)
         self.viewport_tabs.performance_window.close()
 
         self._sync_timer.stop()
