@@ -63,6 +63,16 @@ from midi_studio.ui.analyzed_files import remember_analyzed_file
 ACTIVE_RENDER_ENTRY = "Active composition"
 
 
+def _prepare_transaction_document(candidate, owner, sf_stack):
+    """Prepare a validated candidate for the existing working-document owner."""
+    candidate_doc = analyze_midi(candidate, sf_stack=sf_stack)
+    candidate_doc.filepath = owner.working_path
+    candidate_doc.display_path = owner.source_path
+    candidate_doc.prepared_analysis = None
+    candidate_doc.brief_text = to_brief(candidate_doc)
+    return candidate_doc
+
+
 def explicit_playback_config(config, assignments):
     """Load extra libraries first; preserve default stack priority."""
     defaults = tuple(dict.fromkeys(canonical_path(p) for p in config.soundfonts))
@@ -304,7 +314,6 @@ class MainWindow(QMainWindow):
             dialog.raise_()
             dialog.activateWindow()
         view_menu.addAction("FluidSynth Diagnostics…", show_fluid_diagnostics)
-        view_menu.addAction("Reset Layout (Phase 4)").setEnabled(False)
 
         playback_menu = menu_bar.addMenu("&Playback")
         self.play_pause_act = QAction("&Play / Pause", self)
@@ -1566,21 +1575,8 @@ class MainWindow(QMainWindow):
         candidate_doc = None
 
         def validate(candidate):
-
             nonlocal candidate_doc
-
-            candidate_doc = analyze_midi(
-                candidate,
-                sf_stack=self.sf_stack,
-            )
-
-            candidate_doc.filepath = owner.working_path
-            candidate_doc.display_path = owner.source_path
-            candidate_doc.prepared_analysis = None
-
-            candidate_doc.brief_text = to_brief(
-                candidate_doc
-            )
+            candidate_doc = _prepare_transaction_document(candidate, owner, self.sf_stack)
 
         try:
 
@@ -1716,20 +1712,7 @@ class MainWindow(QMainWindow):
 
         def validate(candidate):
             nonlocal candidate_doc
-
-            candidate_doc = analyze_midi(
-                candidate,
-                sf_stack=self.sf_stack,
-            )
-
-            candidate_doc.filepath = owner.working_path
-            candidate_doc.display_path = owner.source_path
-
-            candidate_doc.prepared_analysis = None
-
-            candidate_doc.brief_text = to_brief(
-                candidate_doc
-            )
+            candidate_doc = _prepare_transaction_document(candidate, owner, self.sf_stack)
 
         try:
             changed = owner.edit(
@@ -1890,11 +1873,7 @@ class MainWindow(QMainWindow):
         candidate_doc = None
         def validate(candidate):
             nonlocal candidate_doc
-            candidate_doc = analyze_midi(candidate, sf_stack=self.sf_stack)
-            candidate_doc.filepath = owner.working_path
-            candidate_doc.display_path = owner.source_path
-            candidate_doc.prepared_analysis = None
-            candidate_doc.brief_text = to_brief(candidate_doc)
+            candidate_doc = _prepare_transaction_document(candidate, owner, self.sf_stack)
         try:
             changed = owner.edit(lambda midi: apply_dynamics_plan(midi, plan), validate=validate, label=label)
         except Exception as exc:
@@ -1951,18 +1930,7 @@ class MainWindow(QMainWindow):
 
         def validate(candidate):
             nonlocal candidate_doc
-
-            candidate_doc = analyze_midi(
-                candidate,
-                sf_stack=self.sf_stack,
-            )
-
-            candidate_doc.filepath = owner.working_path
-            candidate_doc.display_path = owner.source_path
-            candidate_doc.prepared_analysis = None
-            candidate_doc.brief_text = to_brief(
-                candidate_doc
-            )
+            candidate_doc = _prepare_transaction_document(candidate, owner, self.sf_stack)
 
         try:
             changed = operation(
@@ -2284,11 +2252,7 @@ class MainWindow(QMainWindow):
 
         def validate(candidate):
             nonlocal candidate_doc
-            candidate_doc = analyze_midi(candidate, sf_stack=self.sf_stack)
-            candidate_doc.filepath = owner.working_path
-            candidate_doc.display_path = owner.source_path
-            candidate_doc.prepared_analysis = None
-            candidate_doc.brief_text = to_brief(candidate_doc)
+            candidate_doc = _prepare_transaction_document(candidate, owner, self.sf_stack)
 
         try:
             restored_patches = load_assignments(owner.source_path)

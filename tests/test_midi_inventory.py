@@ -14,6 +14,24 @@ from midi_studio.midi.inspection import (
 
 class MidiInventoryTests(unittest.TestCase):
 
+    def test_shared_edit_event_lookup(self):
+        from midi_studio.midi.inspection.inventory import event_at
+        from midi_studio.midi.inspection.controller_edit import _event_at as controller_lookup
+        from midi_studio.midi.inspection.program_edit import _event_at as program_lookup
+
+        inventory = inspect_midi(self.specimen())
+        self.assertIs(controller_lookup, event_at)
+        self.assertIs(program_lookup, event_at)
+        for track_index, track in enumerate(inventory.tracks):
+            for event_index, event in enumerate(track.events):
+                self.assertIs(event_at(inventory, (track_index, event_index)), event)
+        for identity in ((-1, 0), (len(inventory.tracks), 0),
+                         (0, -1), (0, len(inventory.tracks[0].events))):
+            with self.subTest(identity=identity):
+                with self.assertRaisesRegex(RuntimeError, "Selected MIDI event no longer exists"):
+                    event_at(inventory, identity)
+
+
     def specimen(self):
         mid = mido.MidiFile(type=1, ticks_per_beat=480)
 

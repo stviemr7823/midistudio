@@ -101,3 +101,35 @@ def test_protocol_failure_diagnostic(app):
     start(d); until(app,lambda:d._worker is None)
     assert 'Evidence required' in d.transcript.toPlainText()
     d.reject()
+
+
+def test_shared_inert_markdown(app):
+    from PySide6.QtCore import QUrl
+    from PySide6.QtGui import QTextDocument
+    from midi_studio.ui.safe_markdown import InertMarkdownDocument
+    d = MusicalChatDialog(Fake, 'r1', 'Piece')
+    try:
+        d._append('Musical Chat', '**B♭ minor**\n\n![remote](https://example.invalid/x.png)\n\n![local](file:///etc/passwd)\n\n[Link](https://example.invalid/)\n\n<script>sentinel</script>', True)
+        doc = d.transcript.document()
+        assert isinstance(doc, InertMarkdownDocument)
+        html = doc.toHtml().lower()
+        assert '<img' not in html and 'href=' not in html and '<script' not in html
+        assert doc.toPlainText().count('[Image omitted]') == 2
+        assert 'B♭ minor' in doc.toPlainText()
+        assert 'font-weight:' in html
+        assert doc.loadResource(QTextDocument.ResourceType.ImageResource, QUrl('file:///etc/passwd')) is None
+        assert not d.transcript.openLinks() and not d.transcript.openExternalLinks()
+    finally:
+        d.reject()
+
+
+def test_markdown_failure_falls_back_to_plain_text(app, monkeypatch):
+    def fail(*args):
+        raise RuntimeError('Formatting failed')
+    monkeypatch.setattr('midi_studio.ui.musical_chat.render_markdown', fail)
+    d = MusicalChatDialog(Fake, 'r1', 'Piece')
+    try:
+        d._append('Musical Chat', '**C minor**', True)
+        assert '**C minor**' in d.transcript.toPlainText()
+    finally:
+        d.reject()

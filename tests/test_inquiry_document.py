@@ -17,10 +17,10 @@ def test_capture_immutable(tmp_path):
 
 def test_lazy_preparation_and_invalidation(monkeypatch):
     calls = []
-    def extract(path):
-        calls.append(path.read_bytes())
+    def extract(data):
+        calls.append(data)
         raise RuntimeError('synthetic extraction failure')
-    monkeypatch.setattr(document, 'extract_midi', extract)
+    monkeypatch.setattr(document, 'extract_midi_bytes', extract)
     s = document.DocumentSession(b'original', 'revision')
     assert calls == []
     with pytest.raises(ValueError):

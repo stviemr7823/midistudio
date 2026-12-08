@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+from io import BytesIO
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -108,7 +109,15 @@ def extract_midi(midi_path: str | Path) -> MidiSource:
     if not path.is_file():
         raise FileNotFoundError(f"MIDI file not found: {path}")
 
-    mid = mido.MidiFile(str(path))
+    return _extract_midi(mido.MidiFile(str(path)), path)
+
+
+def extract_midi_bytes(data: bytes, *, name: str | Path = "composition.mid") -> MidiSource:
+    """Extract an immutable MIDI byte snapshot without writing a temporary file."""
+    return _extract_midi(mido.MidiFile(file=BytesIO(data)), Path(name))
+
+
+def _extract_midi(mid: mido.MidiFile, path: Path) -> MidiSource:
     tpb = mid.ticks_per_beat or DEFAULT_TPB
 
     raw_tempos: list[tuple[int, int]] = []

@@ -2,7 +2,8 @@
 import json
 from midi_studio.inquiry.chat import ChatError
 from PySide6.QtCore import QThread, Signal, Slot, Qt
-from PySide6.QtGui import QTextCursor, QTextDocument
+from PySide6.QtGui import QTextCursor, QTextDocumentFragment
+from midi_studio.ui.safe_markdown import InertMarkdownDocument, render_markdown
 from PySide6.QtWidgets import (QDialog, QLabel, QPlainTextEdit, QTextBrowser,
                                QPushButton, QVBoxLayout, QHBoxLayout)
 
@@ -65,6 +66,7 @@ class MusicalChatDialog(QDialog):
         header.addWidget(self.reset_button)
         layout.addLayout(header)
         self.transcript = QTextBrowser()
+        self.transcript.setDocument(InertMarkdownDocument(self.transcript))
         self.transcript.setOpenLinks(False)
         self.transcript.setOpenExternalLinks(False)
         layout.addWidget(self.transcript, 1)
@@ -100,15 +102,14 @@ class MusicalChatDialog(QDialog):
         cursor.movePosition(QTextCursor.MoveOperation.End)
         cursor.insertText(label + '\n')
         if markdown:
-            # Qt's Markdown parser is useful, but never load model-supplied images/HTML.
-            # Plain text for markup with resource references; formatting otherwise.
-            if any(x in content for x in ('![', '<', '>')):
+            try:
+                document = InertMarkdownDocument()
+                render_markdown(document, content)
+                fragment = QTextDocumentFragment(document)
+            except Exception:
                 cursor.insertText(content)
             else:
-                document = QTextDocument()
-                document.setMarkdown(content, QTextDocument.MarkdownFeature.MarkdownDialectGitHub | QTextDocument.MarkdownFeature.MarkdownNoHTML)
-                from PySide6.QtGui import QTextDocumentFragment
-                cursor.insertFragment(QTextDocumentFragment(document))
+                cursor.insertFragment(fragment)
         else:
             cursor.insertText(content)
         cursor.insertText('\n\n')

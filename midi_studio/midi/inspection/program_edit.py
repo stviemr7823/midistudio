@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 
 import mido
 
+from .inventory import event_at as _event_at
 from .inventory import inspect_midi
 from .models import MidiEvent, MidiInventory
 
@@ -60,23 +61,6 @@ def _validate_target(target):
 
     if target.message_type != "program_change":
         raise ValueError("Selected event is not a program declaration")
-
-
-def _event_at(inventory, identity):
-
-    track, index = identity
-
-    if (
-        not 0 <= track < len(inventory.tracks)
-        or not 0 <= index
-            < len(inventory.tracks[track].events)
-    ):
-
-        raise RuntimeError(
-            "Selected MIDI event no longer exists"
-        )
-
-    return inventory.tracks[track].events[index]
 
 
 def plan_program_edit(

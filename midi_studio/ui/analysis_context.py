@@ -4,7 +4,8 @@ from pathlib import Path
 from dataclasses import dataclass
 
 from PySide6.QtCore import QIODevice, QSaveFile, QStandardPaths, QThread, Signal
-from PySide6.QtGui import QTextDocument, QTextCursor, QTextCharFormat
+from PySide6.QtGui import QTextCursor
+from midi_studio.ui.safe_markdown import InertMarkdownDocument as _ReviewDocument, render_markdown
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -246,43 +247,8 @@ class _InspectionWorker(QThread):
             )
 
 
-class _ReviewDocument(QTextDocument):
-    """Never delegate document resource lookup to Qt or the widget."""
-
-    def loadResource(self, resource_type, url):
-        return None
-
-
 def _render_review(widget, source):
-    document = widget.document()
-    features = QTextDocument.MarkdownFeature
-    document.setMarkdown(
-        source, features.MarkdownDialectGitHub | features.MarkdownNoHTML
-    )
-    # Remove active anchor metadata and replace image objects with inert text.
-    edits = []
-    block = document.begin()
-    while block.isValid():
-        iterator = block.begin()
-        while not iterator.atEnd():
-            fragment = iterator.fragment()
-            if fragment.isValid():
-                fmt = fragment.charFormat()
-                if fmt.isImageFormat() or fmt.isAnchor():
-                    edits.append((fragment.position(), fragment.length(), fmt))
-            iterator += 1
-        block = block.next()
-    cursor = QTextCursor(document)
-    for position, length, fmt in reversed(edits):
-        cursor.setPosition(position)
-        cursor.setPosition(position + length, QTextCursor.MoveMode.KeepAnchor)
-        if fmt.isImageFormat():
-            cursor.insertText("[Image omitted]", QTextCharFormat())
-        else:
-            fmt.setAnchor(False)
-            fmt.setAnchorHref("")
-            fmt.setAnchorNames([])
-            cursor.setCharFormat(fmt)
+    render_markdown(widget.document(), source)
     widget.moveCursor(QTextCursor.MoveOperation.Start)
 
 

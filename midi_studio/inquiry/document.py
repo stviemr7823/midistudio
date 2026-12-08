@@ -1,12 +1,10 @@
 """Immutable working-document capture and lazy inquiry session preparation."""
 import hashlib
-import tempfile
-from pathlib import Path
 
 from .broker import EvidenceBroker
 from .protocol import InquiryProtocol
 from .session import InquirySession
-from midi_studio.midi.source import extract_midi
+from midi_studio.midi.source import extract_midi_bytes
 from midi_studio.midi.inspection.session import MidiInspection
 
 
@@ -32,10 +30,7 @@ class DocumentSession:
         if self._closed or revision != self._revision:
             raise ValueError('Obsolete document session')
         if self._session is None:
-            with tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / 'composition.mid'
-                path.write_bytes(self._data)
-                source = extract_midi(path)
+            source = extract_midi_bytes(self._data)
             protocol = InquiryProtocol(
                 EvidenceBroker(source.notes, source.measure_map),
                 MidiInspection.from_midi(source.raw_midi),

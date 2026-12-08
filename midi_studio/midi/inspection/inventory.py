@@ -151,3 +151,21 @@ def controller_counts(inventory: MidiInventory) -> Counter:
         for event in iter_events(inventory)
         if event.message_type == "control_change"
     )
+
+
+def event_at(inventory: MidiInventory, identity) -> MidiEvent:
+    """Resolve physical track and event indices for exact editing."""
+
+    track, index = identity
+
+    if (
+        not 0 <= track < len(inventory.tracks)
+        or not 0 <= index
+            < len(inventory.tracks[track].events)
+    ):
+
+        raise RuntimeError(
+            "Selected MIDI event no longer exists"
+        )
+
+    return inventory.tracks[track].events[index]

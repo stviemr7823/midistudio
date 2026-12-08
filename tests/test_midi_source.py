@@ -10,6 +10,7 @@ import numpy as np
 
 from midi_studio.midi.source import (
     extract_midi,
+    extract_midi_bytes,
     tick_to_seconds,
 )
 
@@ -90,6 +91,19 @@ class MidiSourceTests(unittest.TestCase):
         )
 
         mid.save(self.path)
+
+    def test_byte_extraction_equivalence(self):
+        expected = extract_midi(self.path)
+        data = self.path.read_bytes()
+        self.path.unlink()
+        actual = extract_midi_bytes(data, name=self.path)
+        for field in expected.__dataclass_fields__:
+            if field == "notes":
+                np.testing.assert_array_equal(actual.notes, expected.notes)
+            elif field == "raw_midi":
+                self.assertEqual(actual.raw_midi.tracks, expected.raw_midi.tracks)
+            else:
+                self.assertEqual(getattr(actual, field), getattr(expected, field), field)
 
     def test_extraction_chronology(self):
         source = extract_midi(self.path)
