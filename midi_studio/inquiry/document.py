@@ -35,9 +35,13 @@ class DocumentSession:
                 EvidenceBroker(source.notes, source.measure_map),
                 MidiInspection.from_midi(source.raw_midi),
                 source_sha256=hashlib.sha256(self._data).hexdigest(),
-                source_error_count=len(source.errors))
+                source_error_count=len(source.errors), notation_source=source)
             self._session = InquirySession(protocol, revision=revision)
         return self._session.ask(question, revision=revision, trace=trace)
+
+    @property
+    def attachments(self):
+        return self._session.attachments if not self._closed and self._session is not None else ()
 
     def invalidate(self):
         self._closed = True

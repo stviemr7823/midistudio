@@ -1,27 +1,55 @@
 """Allowlisted inquiry operations and bounded, loss-explicit evidence packets."""
 import json
+import math
+from fractions import Fraction
 from .references import extract_motive, MusicalReferences
 from .recurrence import qualify_recurrence
 
 # Required and optional argument names; no arbitrary dispatch or callbacks.
 OPERATIONS = {
+    'notation_passage': (('first','last','channels'), ()),
+    'notation_snapshot': (('measure','beat'), ('channels',)),
     'composition_overview': ((), ()),
     'examine_harmony': (('first','last'), ('channels','family','instrument')),
     'extract_motive': (('first','last','channels'), ('length','limit')),
     'search_motive': (('reference','first','last','channels'), ('mode','tolerance_percent','proportional')),
 }
 
+def validate_notation_scope(mapping, operation, args):
+    """Validate one-based notation references without extracting or rendering."""
+    if operation == 'notation_passage':
+        first, last = args['first'], args['last']
+        if type(first) is not int or type(last) is not int or not 1 <= first <= last <= mapping.bar_count or last-first >= 8:
+            raise ValueError('Invalid notation passage: at most eight measures')
+    elif operation == 'notation_snapshot':
+        measure, beat = args['measure'], args['beat']
+        if type(measure) is not int or not 1 <= measure <= mapping.bar_count:
+            raise ValueError('Invalid notation measure')
+        if type(beat) not in (int, float) or not 1 <= beat <= 255 or not math.isfinite(beat):
+            raise ValueError('Invalid notation beat')
+        span = mapping.measures[measure-1]
+        tick = span.start_tick + (Fraction(str(beat))-1)*Fraction(4*mapping.ticks_per_beat, span.denominator)
+        if not span.start_tick <= tick < span.end_tick:
+            raise ValueError('Beat outside occupied measure')
+    else:
+        raise ValueError('Unknown notation operation')
+    if 'channels' in args:
+        channels = args['channels']
+        if type(channels) is not list or not 1 <= len(channels) <= 15 or any(type(c) is not int or not 1 <= c <= 16 or c == 10 for c in channels) or len(set(channels)) != len(channels):
+            raise ValueError('Unique pitched MIDI channels required')
+
 def encode(value):
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
 
 class InquiryProtocol:
-    def __init__(self, broker, inspection=None, *, source_sha256=None, source_error_count=None):
+    def __init__(self, broker, inspection=None, *, source_sha256=None, source_error_count=None, notation_source=None):
         self.broker = broker
         self.references = MusicalReferences(broker, inspection) if inspection is not None else None
         self.source_sha256 = source_sha256
         self.source_error_count = source_error_count
+        self.notation_source = notation_source
 
-    def request(self, request, *, max_bytes=2400):
+    def request(self, request, *, max_bytes=2400, attachment_sink=None):
         if type(max_bytes) is not int or not 512 <= max_bytes <= 6000:
             raise ValueError('Invalid evidence byte budget')
         if type(request) is not dict or set(request) != {'operation','arguments'}:
@@ -34,7 +62,14 @@ class InquiryProtocol:
         required, optional = map(set, OPERATIONS[op])
         if not required <= args.keys() or not args.keys() <= required | optional:
             raise ValueError('Invalid argument names')
-        if op == 'composition_overview':
+        attachment = None
+        if op in ('notation_passage', 'notation_snapshot'):
+            validate_notation_scope(self.broker.mapping, op, args)
+            if self.notation_source is None:
+                raise ValueError('Notation backend unavailable')
+            from .notation import execute_notation
+            result, attachment = execute_notation(self.notation_source, op, args)
+        elif op == 'composition_overview':
             result = self.broker.overview()
         elif op == 'examine_harmony':
             selectors = set(args) & {'channels','family','instrument'}
@@ -76,4 +111,7 @@ class InquiryProtocol:
             packet['omitted'][key] = packet['omitted'].get(key,0)+1
             flag = {'examples':'examples_truncated','collective_examples':'collective_examples_truncated','candidates':'truncated','voicings':'truncated'}[key]
             result[flag] = True
-        return encode(packet)
+        encoded = encode(packet)
+        if attachment is not None and attachment_sink is not None:
+            attachment_sink(attachment)
+        return encoded

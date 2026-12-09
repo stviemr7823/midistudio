@@ -1,15 +1,16 @@
 """Standalone Musical Chat dialog; caller owns document revision and session factory."""
 import json
+from uuid import uuid4
 from midi_studio.inquiry.chat import ChatError
-from PySide6.QtCore import QThread, Signal, Slot, Qt
-from PySide6.QtGui import QTextCursor, QTextDocumentFragment
+from PySide6.QtCore import QThread, Signal, Slot, Qt, QUrl
+from PySide6.QtGui import QTextCursor, QTextDocumentFragment, QTextDocument, QTextImageFormat
 from midi_studio.ui.safe_markdown import InertMarkdownDocument, render_markdown
 from PySide6.QtWidgets import (QDialog, QLabel, QPlainTextEdit, QTextBrowser,
                                QPushButton, QVBoxLayout, QHBoxLayout)
 
 
 class InquiryWorker(QThread):
-    succeeded = Signal(str, object)
+    succeeded = Signal(str, object, object)
     failed = Signal(str)
 
     def __init__(self, session, revision, question, parent=None):
@@ -26,7 +27,7 @@ class InquiryWorker(QThread):
                 payload = record.get('payload', {})
                 previous = payload.get('previous') or {}
                 packets = previous.get('evidence', []) + payload.get('retrieved', [])
-            self.succeeded.emit(answer, packets)
+            self.succeeded.emit(answer, packets, tuple(getattr(self.session, "attachments", ())))
         except Exception as exc:
             # Emit only fixed diagnostic labels, never exception text or payloads.
             known = {
@@ -132,11 +133,53 @@ class MusicalChatDialog(QDialog):
         self._controls()
         worker.start()
 
-    @Slot(str, object)
-    def _success(self, answer, packets):
+    def _append_notation(self, attachment):
+        # Only application-created images are registered; model Markdown is inert.
+        from midi_studio.ui.notation_widget import NotationWidget
+        widget = NotationWidget(attachment.excerpt)
+        try:
+            size = widget.sizeHint()
+            if size.width() <= 0 or size.height() <= 0 or size.width() * size.height() > 16_000_000:
+                raise ValueError("Notation canvas exceeds image budget")
+            widget.resize(size)
+            image = widget.grab().toImage()
+            if image.isNull():
+                raise ValueError("Empty notation image")
+        finally:
+            widget.deleteLater()
+        self._insert_notation_image(image)
+
+    def _insert_notation_image(self, image):
+        doc = self.transcript.document()
+        name = "notation:/" + uuid4().hex
+        doc.addResource(QTextDocument.ResourceType.ImageResource, QUrl(name), image)
+        width = min(image.width(), max(1, self.transcript.viewport().width() - 24))
+        fmt = QTextImageFormat()
+        fmt.setName(name)
+        fmt.setWidth(width)
+        fmt.setHeight(width * image.height() / image.width())
+        cursor = QTextCursor(doc)
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertImage(fmt)
+        cursor.insertBlock()
+        cursor.insertBlock()
+        self.transcript.setTextCursor(cursor)
+        self.transcript.ensureCursorVisible()
+
+    def _clear_transcript(self):
+        # Replace the document, dropping all application-created resources.
+        self.transcript.setDocument(InertMarkdownDocument(self.transcript))
+
+    @Slot(str, object, object)
+    def _success(self, answer, packets, attachments):
         if not self._valid or self._closing:
             return
         self._append('Musical Chat', answer, True)
+        for attachment in attachments[:2]:
+            try:
+                self._append_notation(attachment)
+            except Exception:
+                self._append('Notation', 'Musical illustration unavailable.')
         self._packets = packets
         self.evidence.setPlainText(json.dumps(packets, ensure_ascii=False, indent=2))
         self.status.setText('Ready')
@@ -170,7 +213,7 @@ class MusicalChatDialog(QDialog):
             return
         self._session.invalidate()
         self._session = replacement
-        self.transcript.clear(); self.evidence.clear(); self._packets = []
+        self._clear_transcript(); self.evidence.clear(); self._packets = []
         self.evidence_button.setChecked(False)
         self.status.setText('Ready')
         self._controls()
@@ -179,7 +222,7 @@ class MusicalChatDialog(QDialog):
         # Never mutate the session concurrently with its worker. Discard the UI result.
         self._valid = False
         self._packets = []
-        self.evidence.clear(); self.transcript.clear()
+        self.evidence.clear(); self._clear_transcript()
         self.evidence_button.setChecked(False)
         self.status.setText('Composition changed. Open a new conversation.')
         if self._worker is None:

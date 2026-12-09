@@ -186,3 +186,27 @@ class HarmonyViewportTests(unittest.TestCase):
         self.widget.set_active(True)
         self.assertEqual(self.widget._key_text, 'Key: Uncertain')
         self.assertFalse(self.widget.grab().toImage().isNull())
+
+    def test_shared_primitives_used_without_classification(self):
+        from unittest.mock import patch
+        from midi_studio.ui import viewport_harmony as module
+        self.widget.set_document(self.doc)
+        with patch.object(module, 'draw_notehead', wraps=module.draw_notehead) as heads, \
+             patch.object(module, 'draw_staff', wraps=module.draw_staff) as staves, \
+             patch.object(module, 'draw_glyph', wraps=module.draw_glyph) as glyphs, \
+             patch.object(self.widget._stream, 'advance') as advance:
+            self.assertFalse(self.widget.grab().toImage().isNull())
+            self.assertGreaterEqual(heads.call_count, 4)
+            self.assertGreaterEqual(staves.call_count, 2)
+            self.assertGreaterEqual(glyphs.call_count, 3)
+            advance.assert_not_called()
+
+    def test_visible_layout_ignores_offscreen_extremes(self):
+        self.widget.set_document(self.doc)
+        heads = self.widget._staff_noteheads(0, 960, 0)
+        first = self.widget._display_layout(heads, 28., 318.)
+        self.widget._range = (-100, 100)
+        self.assertEqual(first, self.widget._display_layout(heads, 28., 318.))
+        self.assertGreater(first[1], 0.)
+        self.assertEqual(self.widget._display_step(12, True), 14)
+        self.assertEqual(self.widget._display_step(8, False), 8)

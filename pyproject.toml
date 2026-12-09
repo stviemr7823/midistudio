@@ -25,3 +25,6 @@ midi-studio = "midi_studio.main:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["midi_studio*"]
+
+[tool.setuptools.package-data]
+midi_studio = ["data/fonts/NotoMusic-Regular.ttf", "data/fonts/OFL.txt"]

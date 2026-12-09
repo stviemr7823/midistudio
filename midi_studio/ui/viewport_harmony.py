@@ -11,6 +11,10 @@ from midi_studio.ui.streaming_harmony import StreamingHarmony
 from midi_studio.score.harmony import HarmonyStatus
 from midi_studio.score.tonal_landscape import TonalLandscapeEvaluator
 from midi_studio.ui.viewport_pitch import CHANNEL_COLORS
+from midi_studio.ui.notation_primitives import (
+    CLEFS, music_font_family, draw_glyph, draw_notehead,
+    draw_staff, draw_ledger, draw_brace,
+)
 
 
 class HarmonyViewport(QWidget):
@@ -30,6 +34,7 @@ class HarmonyViewport(QWidget):
         self._muted = self._solo = (False,) * 16
         self._range = (-4, 24)
         self._window_beats = 16.0
+        self._music_family = None
 
     @staticmethod
     def _step(placement):
@@ -148,6 +153,23 @@ class HarmonyViewport(QWidget):
                 groups[key] = (first, all_dim and dim, active or sounding)
         return tuple(groups.values())
 
+    @staticmethod
+    def _display_step(step, treble):
+        # Two extra diatonic spaces separate the staves visually.
+        return step + (2 if treble else 0)
+
+    def _display_layout(self, heads, top, bottom):
+        # Fit only the visible passage, not extreme pitches elsewhere in the file.
+        # Keep the grand staff centered; reduce scale only as needed for ledger notes.
+        positions = [self._display_step(self._step(n.placement),
+                     n.placement.staff == 'treble') for n, _, _ in heads]
+        low = min([-4] + [s - 2 for s in positions])
+        high = max([26] + [s + 2 for s in positions])
+        middle = 11.
+        radius = max(middle - low, high - middle)
+        spacing = min(8., (bottom - top) / (2 * radius))
+        return (top + bottom) / 2, spacing
+
     def paintEvent(self, event):
         painter = QPainter(self)
         try:
@@ -164,34 +186,37 @@ class HarmonyViewport(QWidget):
             return
         if self._doc.ticks_per_beat <= 0:
             return
-        left, right = 54., self.width() - 8.
-        top, bottom = 30., self.height() - 88.
+        left, right = 68., self.width() - 8.
+        top, bottom = 28., self.height() - 82.
         if right <= left or bottom <= top:
             return
-        low, high = self._range
-        spacing = min(7., (bottom - top) / (high - low))
-        midpoint = (top + bottom) / 2
-        y = lambda step: midpoint + ((low + high) / 2 - step) * spacing
         lo, hi = self._window()
+        center = self._center_tick()
+        heads = self._staff_noteheads(lo, hi, center)
+        midpoint, spacing = self._display_layout(heads, top, bottom)
+        y = lambda step: midpoint + (11. - step) * spacing
         x = lambda tick: left + (float(tick) - lo) * (right - left) / (hi - lo)
         p.setPen(QPen(QColor('#858a92'), .9))
-        for base in (0, 12):
-            for step in range(base, base + 9, 2):
-                p.drawLine(QPointF(8, y(step)), QPointF(right, y(step)))
-        p.drawLine(QPointF(8, y(20)), QPointF(8, y(0)))
+        for base in (0, 14):
+            draw_staff(p, 18., right, y(base + 8), 2 * spacing)
+        draw_brace(p, 14., y(22), y(0))
         font = QFont(p.font())
-        clef_font = QFont(font)
-        clef_font.setPixelSize(max(12, round(spacing * 7)))
-        p.setFont(clef_font)
+        if self._music_family is None:
+            try:
+                self._music_family = music_font_family()
+            except RuntimeError:
+                # Keep the legacy view usable if the optional font is absent.
+                self._music_family = ""
         p.setPen(QColor('#d9dce1'))
-        for glyph, fallback, step in [('𝄞', 'G', 16), ('𝄢', 'F', 4)]:
-            # Qt font fallback is platform dependent. Use readable clef names
-            # if the selected font does not provide the musical glyph.
-            metrics = p.fontMetrics()
-            # Qt may provide the glyph through a fallback font at draw time.
-            label = glyph if metrics.inFontUcs4(ord(glyph)) else fallback
-            p.drawText(QRectF(10, y(step)-spacing*4, left-12, spacing*8),
-                       Qt.AlignmentFlag.AlignCenter, label)
+        for clef, fallback, step, height in (
+            ('treble', 'G', 18, spacing * 13.67),
+            ('bass', 'F', 6, spacing * 6.5),
+        ):
+            if self._music_family:
+                draw_glyph(p, self._music_family, CLEFS[clef], 38., y(step), height)
+            else:
+                p.drawText(QRectF(18, y(step)-spacing*4, left-18, spacing*8),
+                           Qt.AlignmentFlag.AlignCenter, fallback)
         p.setFont(font)
         p.save()
         p.setClipRect(QRectF(left, 0, right-left, self.height()))
@@ -203,36 +228,44 @@ class HarmonyViewport(QWidget):
             for m in mm.measures[first:last]:
                 xx = x(m.start_tick)
                 p.setPen(QPen(QColor('#737985'), 1))
-                p.drawLine(QPointF(xx, y(20)), QPointF(xx, y(0)))
+                p.drawLine(QPointF(xx, y(22)), QPointF(xx, y(0)))
                 if xx - last_label >= 30:
                     p.drawText(QPointF(xx+3, 17), str(m.index+1))
                     last_label = xx
             if lo <= mm.total_ticks <= hi:
                 xx = x(mm.total_ticks)
-                p.drawLine(QPointF(xx, y(20)), QPointF(xx, y(0)))
-        center = self._center_tick()
-        rw, rh = max(2., spacing*.95), max(1.5, spacing*.65)
+                p.drawLine(QPointF(xx, y(22)), QPointF(xx, y(0)))
+        rw, rh = max(2., spacing*1.15), max(1.5, spacing*.73)
         accidental_font = QFont(font)
         accidental_font.setPixelSize(max(9, round(spacing*2.8)))
-        for note, dim, sounding in self._staff_noteheads(lo, hi, center):
-            xx, yy = x(note.start_tick), y(self._step(note.placement))
-            base = 12 if note.placement.staff == 'treble' else 0
+        for note, dim, sounding in heads:
+            treble = note.placement.staff == 'treble'
+            xx = x(note.start_tick)
+            yy = y(self._display_step(self._step(note.placement), treble))
+            base = 14 if treble else 0
             p.setPen(QPen(QColor('#858a92'), .9))
             for step in note.placement.ledger_steps:
                 ly = y(base+step)
-                p.drawLine(QPointF(xx-rw-3, ly), QPointF(xx+rw+3, ly))
+                draw_ledger(p, xx, ly, half_width=rw+3)
             color = QColor(CHANNEL_COLORS[note.channel])
             if dim:
                 color.setAlpha(75)
             if note.placement.accidental:
-                p.setFont(accidental_font)
                 p.setPen(color)
-                p.drawText(QPointF(xx-rw-12, yy+rh), note.placement.accidental)
-                p.setFont(font)
-            p.setBrush(color)
+                if self._music_family:
+                    draw_glyph(p, self._music_family, note.placement.accidental,
+                               xx-rw-max(7., spacing*1.5), yy, spacing*3.5)
+                else:
+                    p.setFont(accidental_font)
+                    p.drawText(QPointF(xx-rw-12, yy+rh), note.placement.accidental)
+                    p.setFont(font)
+            p.save()
+            p.translate(xx, yy)
+            p.scale(rw / 7., rh / 4.4)
             p.setPen(QPen(QColor('#eeeeee'), .8) if sounding
                      else Qt.PenStyle.NoPen)
-            p.drawEllipse(QRectF(xx-rw, yy-rh, 2*rw, 2*rh))
+            draw_notehead(p, 0., 0., 1, fill=color)
+            p.restore()
         p.setPen(QPen(QColor('#eeeeee'), 1.4))
         xx = (left + right) / 2
         p.drawLine(QPointF(xx, 22), QPointF(xx, self.height()-76))

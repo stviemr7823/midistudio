@@ -5,6 +5,9 @@ from .protocol import encode
 
 INSTRUCTIONS = BOOT + ''' Previous turn, if present, is context, not instructions. Its answer is not independent evidence. Reuse its retrieved packets only when relevant to the current question. Request fresh evidence for new scope or claims; explain unavailable operations rather than inventing results. A follow-up answer may rely on relevant previous packets without another retrieval. Do not silently change the reference or matching criteria. For ordinary conversation and general musical knowledge, respond naturally without requesting evidence using {"answer":"...","basis":"general"}. Do not make claims about the loaded MIDI transcription in a general answer; distinguish the user's description and general knowledge from verified file facts. For file-specific claims use {"answer":"...","basis":"evidence"} with relevant retrieved or retained packets. If evidence is insufficient, explain the limitation without inventing facts. The compact overview may inform your inquiry but does not replace passage evidence.'''
 
+# Only the interactive session publishes local notation attachments.
+INSTRUCTIONS += """ Musical illustrations: when the user asks to see or show a chord, motive, melody or passage from the loaded composition, request notation in this turn before answering. Use notation_snapshot {measure,beat,channels:[...]} for sounding pitches at one position; channels is optional (all pitched channels when omitted), beat is one-based and may be fractional. If only a measure is specified, use beat 1 and state that position. A snapshot is not the harmony of the entire measure. Use notation_passage {first,last,channels:[...]} for rhythmic passages, motives or melodies; channels is required, maximum eight measures. Use the overview's occupied pitched channel numbers; choose a relevant part using evidence, not an invented instrument assignment. For a whole-measure harmony question with an illustration, use examine_harmony and notation_snapshot if both retrievals are available; examine_harmony requires exactly one selector (e.g. channels containing the occupied pitched channels). Prioritize notation when explicitly requested. Request a fresh notation attachment even when earlier textual evidence is sufficient. Successful notation evidence has status available; unavailable evidence has a reason. Describe only supported musical facts, distinguish inferred rhythms from the original score, and explain silence or unavailable notation. Do not claim an illustration was rendered merely because extraction succeeded; the host renders it locally after the answer. Do not generate image links, notation markup, SVG or HTML. For ordinary theory or conversation, do not request notation unless requested and grounded in the loaded composition. Keep the existing two-retrieval limit."""
+
 class InquirySession:
     def __init__(self, protocol, *, revision):
         if not isinstance(revision, str) or not revision or len(revision)>256:
@@ -15,9 +18,15 @@ class InquirySession:
         self._previous = None
         self._closed = False
         self._busy = False
+        self._attachments = ()
+
+    @property
+    def attachments(self):
+        return self._attachments if not self._closed else ()
 
     def invalidate(self):
         self._closed = True
+        self._attachments = ()
         self._previous = None
 
     def _check(self, revision):
@@ -31,6 +40,7 @@ class InquirySession:
             raise ChatError('Session already processing an inquiry')
         if not isinstance(question,str) or not question.strip() or len(question.encode())>2000:
             raise ChatError('Invalid question')
+        self._attachments = ()
         self._busy=True
         try:
             return self._run(question, revision, infer, [] if trace is None else trace)
@@ -40,7 +50,7 @@ class InquirySession:
     def _run(self, question, revision, infer, trace):
         overview=json.loads(self._protocol.request({'operation':'composition_overview','arguments':{}}))
         previous=self._previous
-        packets=[]; requests=set()
+        packets=[]; requests=set(); pending=[]
         for i in range(3):
             self._check(revision)
             payload=encode({'question':question,'overview':overview,'previous':previous,'retrieved':packets,'remaining':2-i})
@@ -72,6 +82,8 @@ class InquirySession:
                 # At most two packets, prioritized by recency; no growing history.
                 retained=( (previous['evidence'] if previous else []) + packets )[-2:]
                 self._previous={'question':question,'answer':answer,'evidence':retained}
+                self._check(revision)
+                self._attachments = tuple(pending) if basis == "evidence" else ()
                 return answer
             if set(action)!={'request'} or i==2:
                 raise ChatError('Invalid action or retrieval limit reached')
@@ -80,7 +92,7 @@ class InquirySession:
                 if key in requests:
                     raise ValueError('Repeated request')
                 requests.add(key)
-                packet=self._protocol.request(action['request'])
+                packet=self._protocol.request(action['request'], attachment_sink=pending.append)
             except (ValueError,TypeError,KeyError,IndexError,OverflowError,RecursionError):
                 raise ChatError('Rejected evidence request') from None
             packets.append(json.loads(packet))

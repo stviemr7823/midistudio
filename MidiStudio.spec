@@ -24,7 +24,10 @@ for rel in (
 binaries += collect_dynamic_libs("PySide6")
 binaries += collect_dynamic_libs("OpenGL")
 
-datas = []
+datas = [
+    (str(Path(SPECPATH) / "midi_studio/data/fonts/NotoMusic-Regular.ttf"), "midi_studio/data/fonts"),
+    (str(Path(SPECPATH) / "midi_studio/data/fonts/OFL.txt"), "midi_studio/data/fonts"),
+]
 datas += collect_data_files("PySide6", include_py_files=False)
 
 hiddenimports = [
