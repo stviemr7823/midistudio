@@ -1,6 +1,8 @@
 """Allowlisted inquiry operations and bounded, loss-explicit evidence packets."""
 import json
 import math
+import re
+from .melodic import MelodicInquiry, validate_intervals
 from fractions import Fraction
 from .references import extract_motive, MusicalReferences
 from .recurrence import qualify_recurrence
@@ -14,6 +16,30 @@ OPERATIONS = {
     'extract_motive': (('first','last','channels'), ('length','limit')),
     'search_motive': (('reference','first','last','channels'), ('mode','tolerance_percent','proportional')),
 }
+
+MELODIC_OPERATIONS = {
+    'melodic_overview': ('overview', (), ()),
+    'list_motives': ('list_motives', (), ('limit','offset','intervals')),
+    'motive_occurrences': ('motive_occurrences', ('analysis_id','motive_id'), ('first','last','limit','offset')),
+    'motive_variants': ('motive_variants', ('analysis_id','motive_id'), ('limit','offset')),
+    'melodic_passages': ('melodic_passages', ('first','last'), ('limit','offset')),
+    'examine_melodic_material': ('examine_melodic_material', ('first','last'), ('channel','limit','offset')),
+}
+OPERATIONS.update({op:(required,optional) for op,(_,required,optional) in MELODIC_OPERATIONS.items()})
+
+def validate_melodic_args(args):
+    if 'intervals' in args: validate_intervals(args['intervals'])
+    bounds = {'first':(1,1000000),'last':(1,1000000),'channel':(1,16),'limit':(1,32),'offset':(0,1000000)}
+    for key,(low,high) in bounds.items():
+        if key in args and (type(args[key]) is not int or not low <= args[key] <= high):
+            raise ValueError('Invalid melodic argument: '+key)
+    if ('first' in args) != ('last' in args):
+        raise ValueError('Both melodic measures required')
+    if 'first' in args and not 0 <= args['last']-args['first'] <= 63:
+        raise ValueError('Melodic scope must span one to 64 MIDI-derived measures')
+    for key,pattern in [('analysis_id',r'[0-9a-f]{64}'),('motive_id',r'M[0-9]{5,12}')]:
+        if key in args and (type(args[key]) is not str or not re.fullmatch(pattern,args[key])):
+            raise ValueError('Invalid melodic identity')
 
 def validate_notation_scope(mapping, operation, args):
     """Validate one-based notation references without extracting or rendering."""
@@ -42,12 +68,13 @@ def encode(value):
     return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(',', ':'))
 
 class InquiryProtocol:
-    def __init__(self, broker, inspection=None, *, source_sha256=None, source_error_count=None, notation_source=None):
+    def __init__(self, broker, inspection=None, *, source_sha256=None, source_error_count=None, notation_source=None, melodic_snapshot=None):
         self.broker = broker
         self.references = MusicalReferences(broker, inspection) if inspection is not None else None
         self.source_sha256 = source_sha256
         self.source_error_count = source_error_count
         self.notation_source = notation_source
+        self.melodic = MelodicInquiry(melodic_snapshot if source_sha256 else None, source_id=source_sha256)
 
     def request(self, request, *, max_bytes=2400, attachment_sink=None):
         if type(max_bytes) is not int or not 512 <= max_bytes <= 6000:
@@ -63,7 +90,11 @@ class InquiryProtocol:
         if not required <= args.keys() or not args.keys() <= required | optional:
             raise ValueError('Invalid argument names')
         attachment = None
-        if op in ('notation_passage', 'notation_snapshot'):
+        if op in MELODIC_OPERATIONS:
+            validate_melodic_args(args)
+            method = getattr(self.melodic, MELODIC_OPERATIONS[op][0])
+            result = method() if op == 'melodic_overview' else method(**args, max_bytes=max_bytes)
+        elif op in ('notation_passage', 'notation_snapshot'):
             validate_notation_scope(self.broker.mapping, op, args)
             if self.notation_source is None:
                 raise ValueError('Notation backend unavailable')
@@ -111,6 +142,10 @@ class InquiryProtocol:
             packet['omitted'][key] = packet['omitted'].get(key,0)+1
             flag = {'examples':'examples_truncated','collective_examples':'collective_examples_truncated','candidates':'truncated','voicings':'truncated'}[key]
             result[flag] = True
+            if op in MELODIC_OPERATIONS and key == 'examples':
+                result['next_offset'] = result['offset'] + len(result['examples'])
+                if not result['examples']:
+                    result['blocked'] = True
         encoded = encode(packet)
         if attachment is not None and attachment_sink is not None:
             attachment_sink(attachment)

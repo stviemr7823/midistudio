@@ -25,6 +25,10 @@ from midi_studio.engine.lm_review import (
     generate_review,
 )
 from midi_studio.engine.briefing_review import review_preparation
+from midi_studio.engine.melodic_report import compose_melodic_report
+from midi_studio.engine.melodic_briefing import augment_preparation
+
+_MELODIC_NOT_REQUESTED = object()
 from midi_studio.engine.evidence_store import EvidenceStore
 from midi_studio.engine.theory_pipeline import (
     PIPELINE_VERSION, publish_theory, valid_musical_preparation,
@@ -140,13 +144,14 @@ class _ContextWorker(QThread):
 
     products_ready = Signal()
 
-    def __init__(self, path, database, parent=None, *, prepared=None, mode="review"):
+    def __init__(self, path, database, parent=None, *, prepared=None, mode="review", melodic_snapshot=_MELODIC_NOT_REQUESTED):
         super().__init__(parent)
 
         self.path = Path(path)
         self.database = Path(database)
         self.prepared = prepared
         self.mode = mode
+        self.melodic_snapshot = melodic_snapshot
         self.refreshed = None
 
         self.result = None
@@ -175,6 +180,11 @@ class _ContextWorker(QThread):
             else:
                 (report, reused, self.summary_text, self.json_text,
                  self.products_warning) = products
+            if self.melodic_snapshot is not _MELODIC_NOT_REQUESTED:
+                report, self.summary_text, warning = compose_melodic_report(
+                    report, self.summary_text, self.prepared.evidence, self.melodic_snapshot)
+                if warning:
+                    self.products_warning = (self.products_warning + " " + warning).strip()
             self.result = report, reused
 
         except Exception as exc:
@@ -195,6 +205,8 @@ class _ContextWorker(QThread):
             ):
                 self.review_error = "Compatible musical briefing unavailable."
                 return
+            if self.melodic_snapshot is not _MELODIC_NOT_REQUESTED:
+                preparation = augment_preparation(preparation, self.prepared.evidence, self.melodic_snapshot)
             review = review_preparation(preparation, provider=generate_review)
             if review.origin == "lm":
                 self.review_text = review.text
@@ -367,11 +379,16 @@ class AnalysisContextDialog(QDialog):
                     2 if mode in ("detail", "rerun") else 1
                 )
             self.text.setPlainText("Select Musical Review from the Analysis menu to request an LM review.")
+        # Capture only on the owner thread; worker consumes immutable snapshot identity.
+        melodic_snapshot = _MELODIC_NOT_REQUESTED
+        if parent is not None and hasattr(parent, "_melodic_binding"):
+            binding = parent._melodic_binding
+            melodic_snapshot = binding.current if binding is not None else None
         self.worker = _ContextWorker(
             self.path,
             self.database,
             self,
-            prepared=prepared, mode=mode,
+            prepared=prepared, mode=mode, melodic_snapshot=melodic_snapshot,
         )
 
         self.worker.products_ready.connect(self._analysis_ready)

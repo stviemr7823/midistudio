@@ -129,6 +129,16 @@ class PitchViewport(QWidget):
     def _note_opacity(self, silenced):
         return 65 if silenced else 235
 
+    def _note_opacity_for(self, note, silenced):
+        return self._note_opacity(silenced)
+
+    def _note_height_for(self, note, row_height):
+        margin = min(0.8, row_height * 0.12)
+        return max(1.0, row_height - 2 * margin)
+
+    def _footer_height(self):
+        return 28.0
+
     def _paint_overlay(
         self, painter, x, y, row_height, lo, hi
     ):
@@ -149,7 +159,7 @@ class PitchViewport(QWidget):
         left = 43.0
         right = float(self.width()) - 8.0
         top = 26.0
-        bottom = float(self.height()) - 28.0
+        bottom = float(self.height()) - self._footer_height()
 
         width = right - left
         height = bottom - top
@@ -288,15 +298,15 @@ class PitchViewport(QWidget):
             x1 = x(min(hi, end))
 
             color = QColor(CHANNEL_COLORS[ch])
-            color.setAlpha(self._note_opacity(silenced))
+            color.setAlpha(self._note_opacity_for(note, silenced))
 
-            margin = min(0.8, row_height * 0.12)
+            note_height = self._note_height_for(note, row_height)
 
             rect = QRectF(
                 x0,
-                y(pitch) + margin,
+                y(pitch) + (row_height - note_height) / 2,
                 max(1.0, x1 - x0),
-                max(1.0, row_height - 2 * margin),
+                note_height,
             )
 
             painter.fillRect(rect, color)

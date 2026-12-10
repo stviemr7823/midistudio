@@ -112,7 +112,7 @@ class TransportPresentationTests(unittest.TestCase):
 
         self.assertEqual(modes, ["Free Camera"])
         self.assertEqual(tabs.tab_bar.count(), 4)
-        self.assertEqual(tabs.stack.count(), 5)
+        self.assertEqual(tabs.stack.count(), 6)
 
     def test_contextual_viewport_modes(self):
         tabs = TabbedViewport3D(QWidget())
@@ -129,7 +129,7 @@ class TransportPresentationTests(unittest.TestCase):
         self.assertEqual(tabs.tab_bar.count(), 4)
         self.assertEqual(tabs.tab_bar.tabText(0), "Velocity")
         self.assertEqual(tabs.tab_bar.tabText(1), "Pitch")
-        self.assertEqual(tabs.stack.count(), 5)
+        self.assertEqual(tabs.stack.count(), 6)
 
         self.assertEqual(tabs.stack.currentIndex(), 0)
         self.assertFalse(camera.isHidden())

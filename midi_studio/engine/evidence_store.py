@@ -11,6 +11,8 @@ import hashlib
 import json
 import re
 import sqlite3
+import tempfile
+import os
 
 from contextlib import closing
 from dataclasses import dataclass
@@ -18,12 +20,13 @@ from pathlib import Path
 from typing import Iterable
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DOMAINS = {
     "theory",
     "performance",
     "acoustic",
+    "melodic",
 }
 
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -38,7 +41,7 @@ CREATE TABLE IF NOT EXISTS analyses (
     analysis_id TEXT PRIMARY KEY,
     source_id TEXT NOT NULL REFERENCES sources(source_id),
     domain TEXT NOT NULL
-        CHECK(domain IN ('theory','performance','acoustic')),
+        CHECK(domain IN ('theory','performance','acoustic','melodic')),
     method_version TEXT NOT NULL,
     configuration_json TEXT NOT NULL,
     realization_id TEXT,
@@ -283,11 +286,83 @@ class EvidenceStore:
                     + "\nCOMMIT;"
                 )
 
+            elif version == 1:
+                self._migrate_v1(db)
+
             elif version!=SCHEMA_VERSION:
 
                 raise ValueError(
                     f"Unsupported evidence schema: {version}"
                 )
+
+    def _migrate_v1(self, db):
+        """Upgrade only the recognized v1 schema; retain a consistent v1 backup."""
+        old_schema = SCHEMA.replace(
+            "('theory','performance','acoustic','melodic')",
+            "('theory','performance','acoustic')",
+        )
+        def inventory(conn):
+            return [tuple(r) for r in conn.execute(
+                "SELECT type,name,tbl_name,sql FROM sqlite_master "
+                "WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"
+            )]
+        with closing(sqlite3.connect(':memory:')) as reference:
+            reference.executescript(old_schema)
+            expected = inventory(reference)
+        db.execute('PRAGMA foreign_keys=OFF')
+        backup = None
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version == SCHEMA_VERSION:
+                db.rollback()
+                return
+            if version != 1 or inventory(db) != expected:
+                raise ValueError('Unrecognized v1 evidence schema')
+            if ([r[0] for r in db.execute('PRAGMA integrity_check')] != ['ok']
+                    or db.execute('PRAGMA foreign_key_check').fetchone() is not None):
+                raise ValueError('Invalid v1 evidence database')
+            fd, name = tempfile.mkstemp(prefix=self.path.name+'.v1-', suffix='.bak', dir=self.path.parent)
+            os.close(fd)
+            backup = Path(name)
+            # A separate read connection sees the committed snapshot while
+            # BEGIN IMMEDIATE prevents competing writers during the backup.
+            try:
+                with closing(sqlite3.connect(str(self.path), timeout=30)) as src, \
+                     closing(sqlite3.connect(str(backup))) as dst:
+                    src.backup(dst)
+                    if (dst.execute('PRAGMA user_version').fetchone()[0] != 1
+                            or dst.execute('PRAGMA integrity_check').fetchone()[0] != 'ok'):
+                        raise ValueError('Invalid v1 backup')
+                with backup.open('rb') as f:
+                    os.fsync(f.fileno())
+                directory_fd = os.open(str(backup.parent), os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except BaseException:
+                backup.unlink(missing_ok=True)
+                raise
+            # Rebuild the parent table without changing child rows or ordinals.
+            ddl = SCHEMA.split('CREATE TABLE IF NOT EXISTS analyses (', 1)[1].split(';', 1)[0]
+            db.execute('CREATE TABLE analyses_v2 (' + ddl)
+            db.execute('INSERT INTO analyses_v2 SELECT * FROM analyses')
+            if db.execute('SELECT COUNT(*) FROM analyses_v2').fetchone()[0] != db.execute('SELECT COUNT(*) FROM analyses').fetchone()[0]:
+                raise ValueError('Analysis count changed during migration')
+            db.execute('DROP TABLE analyses')
+            db.execute('ALTER TABLE analyses_v2 RENAME TO analyses')
+            db.execute('CREATE INDEX analysis_source_domain ON analyses(source_id,domain)')
+            if (db.execute('PRAGMA foreign_key_check').fetchone() is not None
+                    or [r[0] for r in db.execute('PRAGMA integrity_check')] != ['ok']):
+                raise ValueError('Migrated database integrity failure')
+            db.execute(f'PRAGMA user_version={SCHEMA_VERSION}')
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.execute('PRAGMA foreign_keys=ON')
 
     def _connect(self):
 

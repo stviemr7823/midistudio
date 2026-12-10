@@ -20,8 +20,9 @@ def capture(owner):
 
 class DocumentSession:
     """Prepare only the inquiry-specific extraction, on the inquiry worker."""
-    def __init__(self, data, revision):
+    def __init__(self, data, revision, *, melodic_snapshot=None):
         self._data = data
+        self._melodic_snapshot = melodic_snapshot
         self._revision = revision
         self._session = None
         self._closed = False
@@ -35,7 +36,8 @@ class DocumentSession:
                 EvidenceBroker(source.notes, source.measure_map),
                 MidiInspection.from_midi(source.raw_midi),
                 source_sha256=hashlib.sha256(self._data).hexdigest(),
-                source_error_count=len(source.errors), notation_source=source)
+                source_error_count=len(source.errors), notation_source=source,
+                melodic_snapshot=self._melodic_snapshot)
             self._session = InquirySession(protocol, revision=revision)
         return self._session.ask(question, revision=revision, trace=trace)
 
@@ -46,6 +48,7 @@ class DocumentSession:
     def invalidate(self):
         self._closed = True
         self._data = b''
+        self._melodic_snapshot = None
         if self._session is not None:
             self._session.invalidate()
             self._session = None

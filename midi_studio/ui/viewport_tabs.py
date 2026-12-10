@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 from midi_studio.ui.viewport_3d import SequenceViewport3D
 from midi_studio.ui.viewport_pitch import PitchViewport
 from midi_studio.ui.viewport_melodic import MelodicViewport
+from midi_studio.ui.viewport_melodic_analysis import MelodicAnalysisViewport
 from midi_studio.ui.viewport_rhythm import RhythmViewport
 from midi_studio.ui.viewport_harmony import HarmonyViewport
 from midi_studio.ui.performance_window import PerformanceWindow
@@ -64,6 +65,9 @@ class TabbedViewport3D(QWidget):
         melodic_view = MelodicViewport()
         self.stack.addWidget(melodic_view)
         self._views.append(melodic_view)
+        self.melodic_analysis_view = MelodicAnalysisViewport()
+        self.stack.addWidget(self.melodic_analysis_view)
+        self._views.append(self.melodic_analysis_view)
         self.rhythm_view = RhythmViewport()
         self._add_view("rhythm", "Rhythm", self.rhythm_view)
 
@@ -83,6 +87,8 @@ class TabbedViewport3D(QWidget):
         self.pitch_mode_combo.addItem(
             "Melodic Runs", "melodic_runs"
         )
+        self.pitch_mode_combo.addItem("Melodic Analysis", "melodic_analysis")
+        self.pitch_mode_combo.addItem("Motivic Analysis", "motivic_analysis")
         self.pitch_mode_combo.setCurrentIndex(1)
         self.pitch_mode_combo.setToolTip(
             "Pitch visualization mode"
@@ -135,8 +141,12 @@ class TabbedViewport3D(QWidget):
             stack_index = 0
             mode_id = "velocity_bars"
         elif index == 1:
-            stack_index = 1 + self.pitch_mode_combo.currentIndex()
             mode_id = self.pitch_mode_combo.currentData()
+            if mode_id in ("melodic_analysis", "motivic_analysis"):
+                self.melodic_analysis_view.set_motivic_mode(mode_id == "motivic_analysis")
+                stack_index = self.stack.indexOf(self.melodic_analysis_view)
+            else:
+                stack_index = 1 + self.pitch_mode_combo.currentIndex()
         elif index == 2:
             stack_index = self.stack.indexOf(self.rhythm_view)
             mode_id = "rhythm"

@@ -56,7 +56,12 @@ from midi_studio.engine.playability import run_playability
 from midi_studio.ui.problems_panel import ProblemsPanel
 from midi_studio.engine.diagnostics import Diagnostic, coalesce_diagnostics
 from midi_studio.ui.viewport_tabs import TabbedViewport3D
-from midi_studio.ui.analysis_context import AnalysisContextDialog, prepare_analysis
+from midi_studio.ui.analysis_context import AnalysisContextDialog, prepare_analysis, default_database
+from midi_studio.engine.evidence_store import EvidenceStore
+from midi_studio.engine.melodic_compact_service import CompactMelodicService
+from midi_studio.engine.melodic_background import MelodicBackground
+from midi_studio.engine.melodic_projection_background import ProjectionBackground
+from midi_studio.engine.melodic_working import WorkingMelodicEvidence
 from midi_studio.ui.analyzed_files import remember_analyzed_file
 
 
@@ -80,6 +85,15 @@ def explicit_playback_config(config, assignments):
         raise ValueError("Select a default playback SoundFont first.")
     extra = tuple(p for p in assignments.required_soundfonts() if p not in defaults)
     return replace(config, soundfonts=list(extra + defaults))
+
+
+class _WorkerMelodicService:
+    """Open the store in the worker, never on the GUI thread."""
+    def __init__(self, database):
+        self.database = database
+
+    def get_or_analyze(self, data):
+        return CompactMelodicService(EvidenceStore(self.database)).get_or_analyze(data)
 
 
 class _PreparationDialog(QDialog):
@@ -149,6 +163,18 @@ class MainWindow(QMainWindow):
         self._load_thread: Optional[QThread] = None
         self._load_worker: Optional[_MidiLoadWorker] = None
         self._preparation_dialog = None
+        self._melodic_binding = None
+        self._melodic_coordinator = None
+        self._melodic_start_pending = False
+        self._melodic_preparing = False
+        self._melodic_edit_pending = False
+        self._melodic_timer = QTimer(self)
+        self._melodic_timer.setInterval(100)
+        self._melodic_timer.timeout.connect(self._poll_melodic_preparation)
+        self._projection_coordinator = ProjectionBackground()
+        self._projection_timer = QTimer(self)
+        self._projection_timer.setInterval(100)
+        self._projection_timer.timeout.connect(self._poll_melodic_projection)
 
         self.live_player = LiveFluidPlayer(self)
         self.batch_runner = BatchRenderRunner(self)
@@ -700,7 +726,7 @@ class MainWindow(QMainWindow):
         if self.batch_runner.is_running:
             self.log.appendPlainText("Finish or cancel rendering before opening another composition.")
             return
-        if self._load_thread is not None:
+        if self._load_thread is not None or self._melodic_preparing:
             return
 
         if not self._confirm_discard_edits():
@@ -816,6 +842,15 @@ class MainWindow(QMainWindow):
         if previous is not None:
             previous.close()
 
+        # Only successful adoption supersedes the previous document.
+        MainWindow._clear_melodic_projection(self)
+        if self._melodic_coordinator is not None:
+            self._melodic_coordinator.cancel()
+        self._melodic_edit_pending = False
+        self._melodic_timer.stop()
+        self._melodic_binding = None
+        self._melodic_start_pending = True
+
     @Slot(str)
     def _on_midi_load_failed(self, error_msg: str) -> None:
         self._require_gui_thread()
@@ -836,6 +871,166 @@ class MainWindow(QMainWindow):
             self._load_thread.deleteLater()
             self._load_thread = None
         self._load_worker = None
+        if self._melodic_start_pending:
+            self._melodic_start_pending = False
+            self._start_melodic_preparation()
+        else:
+            self._finish_open_preparation()
+
+    def _start_melodic_preparation(self):
+        self._require_gui_thread()
+        self._melodic_preparing = True
+        try:
+            if self._preparation_dialog is not None:
+                self._preparation_dialog.status.setText("Preparing melodic evidence…")
+            self._melodic_binding = WorkingMelodicEvidence(self._working_midi)
+            if self._melodic_coordinator is None:
+                self._melodic_coordinator = MelodicBackground(
+                    _WorkerMelodicService(default_database()))
+            self._melodic_coordinator.request(self._melodic_binding)
+            self._melodic_timer.start()
+        except Exception as exc:
+            if self._melodic_coordinator is not None:
+                self._melodic_coordinator.cancel()
+            self._melodic_binding = None
+            self.log.appendPlainText(f"Melodic evidence unavailable ({type(exc).__name__}).")
+            self._finish_open_preparation()
+
+    def _request_melodic_edit(self, owner):
+        """Refresh effective bytes without blocking ordinary document actions."""
+        self._require_gui_thread()
+        if owner is not self._working_midi:
+            return
+        try:
+            binding = self._melodic_binding
+            if binding is None or binding.document is not owner:
+                binding = WorkingMelodicEvidence(owner)
+                self._melodic_binding = binding
+            if binding.current is not None:
+                MainWindow._request_melodic_projection(self)
+                return
+            MainWindow._clear_melodic_projection(self)
+            if self._melodic_coordinator is None:
+                self._melodic_coordinator = MelodicBackground(
+                    _WorkerMelodicService(default_database()))
+            self._melodic_coordinator.request(binding)
+            self._melodic_edit_pending = True
+            self._melodic_timer.start()
+        except Exception as exc:
+            if self._melodic_coordinator is not None:
+                self._melodic_coordinator.cancel()
+            self._melodic_binding = None
+            self._melodic_edit_pending = False
+            self._melodic_timer.stop()
+            self.log.appendPlainText(f"Melodic evidence unavailable ({type(exc).__name__}).")
+
+    @Slot()
+    def _poll_melodic_preparation(self):
+        self._require_gui_thread()
+        opening = self._melodic_preparing
+        if not opening and not getattr(self, "_melodic_edit_pending", False):
+            return
+        try:
+            outcome = self._melodic_coordinator.poll()
+            if outcome is None:
+                return
+            if outcome.status == "ready":
+                self.log.appendPlainText("Melodic evidence ready.")
+                MainWindow._request_melodic_projection(self)
+            else:
+                self._melodic_binding = None
+                reason = type(outcome.error).__name__ if outcome.error else outcome.status
+                self.log.appendPlainText(f"Melodic evidence unavailable ({reason}).")
+        except Exception as exc:
+            self._melodic_coordinator.cancel()
+            self._melodic_binding = None
+            self.log.appendPlainText(f"Melodic evidence unavailable ({type(exc).__name__}).")
+        self._melodic_edit_pending = False
+        self._melodic_timer.stop()
+        if opening:
+            self._finish_open_preparation()
+
+    def _clear_melodic_projection(self):
+        coordinator = getattr(self, "_projection_coordinator", None)
+        if coordinator is None:
+            return
+        self._projection_timer.stop()
+        coordinator.clear()
+        self.viewport_tabs.melodic_analysis_view.clear_projection()
+
+    def _request_melodic_projection(self):
+        coordinator = getattr(self, "_projection_coordinator", None)
+        if coordinator is None:
+            return
+        try:
+            binding = self._melodic_binding
+            if binding is None or binding.document is not self._working_midi:
+                MainWindow._clear_melodic_projection(self)
+                return
+            if coordinator.request(binding):
+                self._projection_timer.start()
+            elif coordinator.current is not None:
+                MainWindow._deliver_melodic_projection(self)
+        except Exception as exc:
+            MainWindow._clear_melodic_projection(self)
+            self.log.appendPlainText(f"Melodic display unavailable ({type(exc).__name__}).")
+
+    def _deliver_melodic_projection(self):
+        binding = self._melodic_binding
+        if binding is None or binding.document is not self._working_midi:
+            return
+        snapshot = binding.current
+        projection = self._projection_coordinator.current
+        if snapshot is None or projection is None:
+            return
+        self.viewport_tabs.melodic_analysis_view.set_projection(
+            projection, document=self.active_doc, source_id=snapshot.source_id,
+            analysis_id=snapshot.analysis_id)
+
+    @Slot()
+    def _poll_melodic_projection(self):
+        self._require_gui_thread()
+        coordinator = self._projection_coordinator
+        if coordinator is None:
+            return
+        try:
+            outcome = coordinator.poll()
+            if outcome is None:
+                return
+            self._projection_timer.stop()
+            if outcome == "ready":
+                MainWindow._deliver_melodic_projection(self)
+            else:
+                MainWindow._clear_melodic_projection(self)
+        except Exception as exc:
+            MainWindow._clear_melodic_projection(self)
+            self.log.appendPlainText(f"Melodic display unavailable ({type(exc).__name__}).")
+
+    def _stop_melodic_preparation(self):
+        coordinator = getattr(self, "_projection_coordinator", None)
+        if coordinator is not None:
+            MainWindow._clear_melodic_projection(self)
+            coordinator.close()
+            self._projection_coordinator = None
+        self._require_gui_thread()
+        self._melodic_timer.stop()
+        self._melodic_preparing = False
+        self._melodic_edit_pending = False
+        self._melodic_start_pending = False
+        self._melodic_binding = None
+        if self._melodic_coordinator is not None:
+            # Running jobs own immutable bytes and a path-only service.
+            self._melodic_coordinator.close(wait=False)
+            self._melodic_coordinator = None
+        if self._preparation_dialog is not None:
+            self._preparation_dialog.accept()
+            self._preparation_dialog.deleteLater()
+            self._preparation_dialog = None
+
+    def _finish_open_preparation(self):
+        if not getattr(self, "_melodic_edit_pending", False):
+            self._melodic_timer.stop()
+        self._melodic_preparing = False
         if self._preparation_dialog is not None:
             self._preparation_dialog.accept()
             self._preparation_dialog.deleteLater()
@@ -921,6 +1116,7 @@ class MainWindow(QMainWindow):
             and self.active_doc is not None
             and self._pending_working_midi is None
             and self._load_thread is None
+            and getattr(self, "_melodic_preparing", False) is not True
             and not self.batch_runner.is_running
             and not self.live_player.is_playing
             and not self.live_player.is_paused
@@ -962,6 +1158,7 @@ class MainWindow(QMainWindow):
             and self.active_doc is not None
             and self._pending_working_midi is None
             and self._load_thread is None
+            and getattr(self, "_melodic_preparing", False) is not True
             and not self.batch_runner.is_running
             and not self.live_player.is_playing
             and self.live_player.is_paused
@@ -2068,6 +2265,9 @@ class MainWindow(QMainWindow):
         if message:
             self.log.appendPlainText(message)
 
+        if getattr(self, "_melodic_timer", None) is not None:
+            MainWindow._request_melodic_edit(self, owner)
+
     def _apply_metadata(self, changes) -> None:
         if not self._metadata_allowed():
             return
@@ -2533,7 +2733,9 @@ class MainWindow(QMainWindow):
             from midi_studio.inquiry.document import capture, DocumentSession
             from midi_studio.ui.musical_chat import MusicalChatDialog
             data, revision = capture(owner)
-            dialog = MusicalChatDialog(lambda: DocumentSession(data, revision),
+            binding = getattr(self, "_melodic_binding", None)
+            snapshot = binding.current if binding is not None and binding.document is owner else None
+            dialog = MusicalChatDialog(lambda: DocumentSession(data, revision, melodic_snapshot=snapshot),
                                        revision, owner.source_path.name, self)
             self._musical_chat_dialog = dialog
             dialog.show()
@@ -2772,6 +2974,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         MainWindow._invalidate_musical_chat(self)
+        self._stop_melodic_preparation()
         self.viewport_tabs.performance_window.close()
 
         self._sync_timer.stop()
