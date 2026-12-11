@@ -44,7 +44,7 @@ from midi_studio.audio.patch_storage import (load_assignments, save_assignments,
 from midi_studio.playback.live_player import LiveFluidPlayer
 from midi_studio.platform_env import find_fluidsynth_cli, find_mp3_encoder, install_hint
 from midi_studio.render.batch_runner import BatchRenderRunner
-from midi_studio.ui.analysis_panel import AnalysisPanel, ScoreOverviewWidget
+from midi_studio.ui.analysis_panel import AnalysisPanel
 from midi_studio.ui.channel_panel import ChannelPanel
 from midi_studio.ui.render_tabs import RenderTabsController
 from midi_studio.ui.playback_soundfont import PlaybackSoundFontBar
@@ -276,7 +276,7 @@ class MainWindow(QMainWindow):
         )
 
         view_menu = menu_bar.addMenu("&View")
-        from midi_studio.ui.audio_effects import (AudioEffectsDialog, REVERB_PROFILES, INSERT_PROFILES,
+        from midi_studio.ui.audio_effects import (AudioEffectsDialog, REVERB_PROFILES,
             load_config, save_config, merge_parts)
         from midi_studio.playback.fluid_ladspa import discover
         def effects_stopped():

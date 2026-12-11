@@ -64,7 +64,7 @@ from OpenGL.GL import (
 )
 from OpenGL.GL.shaders import compileProgram, compileShader
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QImage, QMouseEvent, QPainter, QWheelEvent
+from PySide6.QtGui import QOpenGLContext, QColor, QFont, QFontMetrics, QImage, QMouseEvent, QPainter, QWheelEvent
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from midi_studio.models import MidiDocument
@@ -300,6 +300,8 @@ class SequenceViewport3D(QOpenGLWidget):
         self._label_vao: int = 0
         self._label_vbo: int = 0
         self._label_tex_cache: dict[int, tuple[int, float, float]] = {}
+        self._retired_label_textures: list[int] = []
+        self._resource_context = None
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -389,6 +391,17 @@ class SequenceViewport3D(QOpenGLWidget):
     # ── OpenGL lifecycle ──────────────────────────────────────────────────────
 
     def initializeGL(self) -> None:
+        self._resource_context = self.context()
+        self._resource_context.aboutToBeDestroyed.connect(
+            self._release_gl_resources, Qt.ConnectionType.DirectConnection
+        )
+        try:
+            self._initialize_resources()
+        except BaseException:
+            self._release_gl_resources()
+            raise
+
+    def _initialize_resources(self) -> None:
         glClearColor(0.0, 0.0, 0.0, 1.0)
         glEnable(GL_DEPTH_TEST)
         glEnable(GL_BLEND)
@@ -473,6 +486,7 @@ class SequenceViewport3D(QOpenGLWidget):
         if not self._gl_ready:
             return
 
+        self._delete_retired_label_textures()
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
 
         aspect = self.width() / max(1, self.height())
@@ -613,10 +627,52 @@ class SequenceViewport3D(QOpenGLWidget):
         glBindVertexArray(0)
 
     def _clear_label_cache(self) -> None:
-        if self._label_tex_cache and self._gl_ready:
-            tex_ids = [item[0] for item in self._label_tex_cache.values()]
-            glDeleteTextures(tex_ids)
+        # Document updates need not have an OpenGL context current.
+        self._retired_label_textures.extend(
+            item[0] for item in self._label_tex_cache.values()
+        )
         self._label_tex_cache.clear()
+
+    def _delete_retired_label_textures(self) -> None:
+        if self._retired_label_textures:
+            glDeleteTextures(self._retired_label_textures)
+            self._retired_label_textures.clear()
+
+    def _release_gl_resources(self) -> None:
+        context = self._resource_context
+        if context is None:
+            return
+        self._gl_ready = False
+        programs = ("_bar_prog", "_line_prog", "_label_prog")
+        buffers = ("_cube_vbo", "_inst_vbo", "_line_vbo", "_label_vbo")
+        arrays = ("_bar_vao", "_line_vao", "_label_vao")
+        was_current = QOpenGLContext.currentContext() == context
+        try:
+            if not was_current:
+                self.makeCurrent()
+            if QOpenGLContext.currentContext() == context:
+                self._clear_label_cache()
+                self._delete_retired_label_textures()
+                glUseProgram(0)
+                for name in programs:
+                    if getattr(self, name):
+                        glDeleteProgram(getattr(self, name))
+                ids = [getattr(self, name) for name in buffers if getattr(self, name)]
+                if ids:
+                    glDeleteBuffers(len(ids), ids)
+                ids = [getattr(self, name) for name in arrays if getattr(self, name)]
+                if ids:
+                    glDeleteVertexArrays(len(ids), ids)
+        finally:
+            # Never carry object names into a different context.
+            for name in programs + buffers + arrays:
+                setattr(self, name, 0)
+            self._label_tex_cache.clear()
+            self._retired_label_textures.clear()
+            self._resource_context = None
+            context.aboutToBeDestroyed.disconnect(self._release_gl_resources)
+            if not was_current and QOpenGLContext.currentContext() == context:
+                self.doneCurrent()
 
     def _get_bar_label_texture(self, bar_num: int) -> tuple[int, float, float]:
         cached = self._label_tex_cache.get(bar_num)

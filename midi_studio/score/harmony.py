@@ -157,6 +157,7 @@ def classify_verticals(
     verticals: Iterable[VerticalObservation],
     *,
     mode: HarmonyMode = HarmonyMode.COMPACT,
+    chord_cache=None,
 ) -> HarmonicAnalysis:
     """Classify eligible verticals using the selected mode.
 
@@ -263,7 +264,7 @@ def classify_verticals(
             try:
 
                 interpretation = _classify(
-                    pitches, chord_factory
+                    pitches, chord_factory if chord_cache is None else chord_cache.factory(chord_factory)
                 )
 
                 cache[pitches] = (
@@ -272,6 +273,8 @@ def classify_verticals(
 
             except Exception as exc:
 
+                if chord_cache is not None:
+                    chord_cache.discard(pitches)
                 cache[pitches] = (
                     None,
                     f"{type(exc).__name__}: {exc}",

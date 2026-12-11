@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
-    QLabel,
     QStackedWidget,
     QTabBar,
     QVBoxLayout,
@@ -121,11 +120,6 @@ class TabbedViewport3D(QWidget):
     def _on_pitch_mode_changed(self, index):
         if self.tab_bar.currentIndex() == 1:
             self._on_tab_changed(1)
-
-    def _placeholder(self, name):
-        label = QLabel(f"{name}\nUnder development")
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        return label
 
     def _add_view(self, mode_id, label, widget):
         index = self.tab_bar.addTab(label)

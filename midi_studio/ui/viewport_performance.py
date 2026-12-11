@@ -25,7 +25,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QMenuBar,
     QMenu,
-    QStyle,
     QInputDialog,
     QComboBox,
     QDoubleSpinBox,

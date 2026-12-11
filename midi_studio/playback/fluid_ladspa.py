@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 import ctypes as C
-import math
 import os
 
 @dataclass(frozen=True)

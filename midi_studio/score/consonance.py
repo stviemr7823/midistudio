@@ -3,11 +3,12 @@ from bisect import bisect_right
 from collections import Counter
 from fractions import Fraction
 from itertools import combinations
+import logging
 
 from midi_studio.score.harmony import representation_pitches
 
 
-def consonance_profiles(harmony, windows, ticks_per_beat):
+def consonance_profiles(harmony, windows, ticks_per_beat, *, chord_cache=None):
     """Return one bounded summary per disjoint chronological window.
 
     Interval classes use pitch classes, not literal close voicings.
@@ -25,6 +26,7 @@ def consonance_profiles(harmony, windows, ticks_per_beat):
     longest = [Fraction(0) for _ in windows]
     last_end = [None for _ in windows]
     cache = {}
+    reported_failure = False
     try:
         from music21.chord import Chord
     except ImportError:
@@ -44,9 +46,14 @@ def consonance_profiles(harmony, windows, ticks_per_beat):
                 state = "unknown"
                 if Chord is not None:
                     try:
-                        state = "consonant" if Chord(list(pitches)).isConsonant() else "dissonant"
-                    except Exception:
-                        pass
+                        state = "consonant" if (Chord(list(pitches)) if chord_cache is None else chord_cache.take(pitches, Chord)).isConsonant() else "dissonant"
+                    except Exception as exc:
+                        if not reported_failure:
+                            logging.getLogger(__name__).warning(
+                                "Consonance classification unavailable (%s); retaining unknown state",
+                                type(exc).__name__,
+                            )
+                            reported_failure = True
                 classes = {min((x-y)%12, (y-x)%12) for x,y in combinations(pcs,2)}
                 cache[pitches] = state, classes
             state, classes = cache[pitches]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 
 from bisect import bisect_right
@@ -81,7 +80,6 @@ from midi_studio.engine.evidence_store import (
     EvidenceRecord,
     SourceIdentity,
     AnalysisIdentity,
-    canonical_json,
 )
 
 
@@ -291,7 +289,7 @@ def inversion_reporting_runs(harmony):
     return rows
 
 
-def compact_harmony(harmony,timelines,mapping):
+def compact_harmony(harmony,timelines,mapping, *, chord_cache=None):
 
     measure_at = location_functions(mapping)
     count = len(mapping.measures)
@@ -309,7 +307,7 @@ def compact_harmony(harmony,timelines,mapping):
          mapping.measures[min(count, offset+width)-1].end_tick)
         for offset in range(0, count, width)
     ]
-    profiles = consonance_profiles(harmony, windows, mapping.ticks_per_beat)
+    profiles = consonance_profiles(harmony, windows, mapping.ticks_per_beat, chord_cache=chord_cache)
 
     for offset in range(0,count,width):
 
@@ -615,12 +613,14 @@ def analyze_theory(path, *, include_briefing=False):
 
     # Existing harmonic analysis.
 
-    harmony = classify_verticals(verticals)
+    from midi_studio.score._chord_reuse import ChordReuse
+    chord_cache = ChordReuse()
+    harmony = classify_verticals(verticals, chord_cache=chord_cache)
 
     timelines = build_timelines(harmony)
 
     harmonic = compact_harmony(
-        harmony,timelines,mapping
+        harmony,timelines,mapping, chord_cache=chord_cache
     )
 
     progressions = compact_progressions(

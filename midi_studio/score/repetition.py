@@ -70,7 +70,16 @@ def _scale(offsets):
     return Fraction(divisor, denominator) if divisor else Fraction(1)
 
 
-def signature(representation, events):
+def _collection_encodings(pitch_classes, bass_class, runs, relative):
+    variants = []
+    for shift in range(12 if relative else 1):
+        pc = tuple(sorted((p + shift) % 12 for p in pitch_classes))
+        bass = -1 if bass_class is None else (bass_class + shift) % 12
+        variants.append((pc, bass) if runs else pc)
+    return tuple(variants)
+
+
+def signature(representation, events, *, _encoding_cache=None):
     """Return signature, anchor, all canonical shifts, scale, constant flag."""
     r = Representation(representation).value
     relative = r.startswith('relative_')
@@ -108,17 +117,21 @@ def signature(representation, events):
         sig = tuple(zip(pitches,durations)) if r.endswith('_timed') else pitches
     else:
         runs = r.startswith('collection_run')
-        def encode(shift):
-            result = []
-            for e in events:
-                pc = tuple(sorted((p+shift)%12 for p in e.pitch_classes))
-                bass = -1 if e.bass_class is None else (e.bass_class+shift)%12
-                result.append((pc,bass) if runs else pc)
-            return tuple(result)
-        raw = encode(0)
+        # Encode each distinct event configuration once per repetition index.
+        cache = {} if _encoding_cache is None else _encoding_cache
+        rows = []
+        for e in events:
+            key = (e.pitch_classes, e.bass_class, runs, relative)
+            if key not in cache:
+                cache[key] = _collection_encodings(*key)
+            rows.append(cache[key])
+        variants = tuple(zip(*rows))
+        # Preserve the standalone empty-window behavior as well.
+        if not variants:
+            variants = ((),) * (12 if relative else 1)
+        raw = variants[0]
         low = len(set(raw)) == 1
         if relative:
-            variants = tuple(encode(s) for s in range(12))
             canonical = min(variants)
             shifts = tuple(s for s,v in enumerate(variants) if v == canonical)
         else:
@@ -150,10 +163,11 @@ def index_repetition(analysis: SequenceAnalysis, representation: Representation,
                  (analysis.collection_runs,) if name.startswith('collection_run') else (analysis.vertical,))
     buckets = defaultdict(list)
     positions = 0
+    encoding_cache = {}
     for sequence in sequences:
         for offset in range(max(0,len(sequence.events)-length+1)):
             part = sequence.events[offset:offset+length]
-            sig,anchor,shifts,scale,low = signature(representation,part)
+            sig,anchor,shifts,scale,low = signature(representation,part,_encoding_cache=encoding_cache)
             o = Occurrence(sequence.identity,sequence.channel,offset,length,part[0].start_tick,part[-1].end_tick,
                            part[0].source_index,part[-1].source_index,anchor,shifts,scale)
             buckets[sig].append((o,low))

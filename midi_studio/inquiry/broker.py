@@ -1,7 +1,6 @@
 """Read-only LC02.1 inquiry prototype; explicit scopes and count semantics."""
 from collections import Counter, defaultdict
 from hashlib import sha256
-from fractions import Fraction
 import numpy as np
 from midi_studio.score.measure_harmony import MeasureHarmonyEvaluator
 

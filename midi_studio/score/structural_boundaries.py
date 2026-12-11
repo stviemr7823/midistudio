@@ -1,6 +1,5 @@
 """Multiscale musical change measurement; candidates are not formal boundaries."""
-import json, math, hashlib, statistics, sys
-from pathlib import Path
+import math, statistics
 from fractions import Fraction
 from collections import Counter
 
@@ -66,10 +65,15 @@ def analyze_boundaries(rows, *, scales=SCALES, quantile=.90, minimum_distance=.2
     out={}
     for w in scales:
         records=[]
+        pending_profiles={}
         for i in range(w,len(rows)-w+1):
             left,right=rows[i-w:i],rows[i:i+w]
+            a=pending_profiles.pop(i-w, None)
             if any(r['measure']['partial'] for r in left+right): continue
-            a,b=profile(left),profile(right)
+            if a is None:
+                a=profile(left)
+            b=profile(right)
+            pending_profiles[i]=b
             parts,scores=distances(a,b)
             records.append(dict(bar_1=rows[i]['measure']['bar_1'],tick=rows[i]['measure']['start_tick'],left=[left[0]['measure']['bar_1'],left[-1]['measure']['bar_1']],right=[right[0]['measure']['bar_1'],right[-1]['measure']['bar_1']],components=parts,distances=scores,tempo_relative=relative(a['tempo'],b['tempo']),meter_transition= (left[-1]['measure']['numerator'],left[-1]['measure']['denominator'])!=(right[0]['measure']['numerator'],right[0]['measure']['denominator']),melodic_interval_counts=[a['interval_count'],b['interval_count']],rhythm_eligible_counts=[a['rhythm_eligible'],b['rhythm_eligible']]))
         thresholds={}

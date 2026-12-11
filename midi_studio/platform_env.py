@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import ctypes.util
 import os
 import shutil
@@ -90,8 +91,11 @@ def find_libfluidsynth() -> Optional[str]:
     if found:
         return found
     for candidate in _LINUX_LIB_CANDIDATES:
-        if ctypes.util.find_library(candidate):
-            return candidate
+        try:
+            ctypes.CDLL(candidate)
+        except OSError:
+            continue
+        return candidate
     return None
 
 
@@ -123,15 +127,14 @@ def default_audio_driver() -> Optional[str]:
 
 
 def bundled_soundfont() -> Optional[str]:
-    """Return a SoundFont/DLS file placed inside <project_root>/soundfonts/."""
+    """Return a SoundFont/DLS file from soundfonts/ or the legacy soundfont/ directory."""
     project_root = Path(__file__).resolve().parent.parent
-    sf_dir = project_root / "soundfonts"
-    if not sf_dir.is_dir():
-        return None
-    for pattern in ("*.sf2", "*.sf3", "*.dls"):
-        matches = sorted(sf_dir.glob(pattern))
-        if matches:
-            return str(matches[0])
+    for directory in ("soundfonts", "soundfont"):
+        sf_dir = project_root / directory
+        for pattern in ("*.sf2", "*.sf3", "*.dls"):
+            matches = sorted(path for path in sf_dir.glob(pattern) if path.is_file())
+            if matches:
+                return str(matches[0])
     return None
 
 

@@ -81,8 +81,8 @@ def test_tab_order(host):
         for i in range(host.tab_bar.count())
     ] == ["Velocity", "Pitch", "Rhythm", "Harmony"]
 
-    assert host.stack.count() == 5
-    assert len(host._views) == 6
+    assert host.stack.count() == 6
+    assert len(host._views) == 7
 
     assert host.stack.indexOf(
         host.performance_view
@@ -111,19 +111,28 @@ def test_programmatic_selection(host):
 
 
 def test_existing_view_routing(host):
+    from midi_studio.ui.viewport_pitch import PitchViewport
+    from midi_studio.ui.viewport_melodic import MelodicViewport
+
+    pitch = next(w for w in host._views if isinstance(w, PitchViewport))
+    runs = next(w for w in host._views if isinstance(w, MelodicViewport))
     cases = [
-        ("velocity_bars", 0, 0),
-        ("pitch_contour", 1, 1),
-        ("melodic_runs", 1, 2),
-        ("rhythm", 2, 3),
-        ("harmony", 3, 4),
+        ("velocity_bars", 0, host.viewport),
+        ("pitch_contour", 1, pitch),
+        ("melodic_runs", 1, runs),
+        ("melodic_analysis", 1, host.melodic_analysis_view),
+        ("motivic_analysis", 1, host.melodic_analysis_view),
+        ("rhythm", 2, host.rhythm_view),
+        ("harmony", 3, host.harmony_view),
     ]
 
-    for mode, tab_index, stack_index in cases:
+    for mode, tab_index, widget in cases:
         host.set_view_mode(mode)
 
         assert host.tab_bar.currentIndex() == tab_index
-        assert host.stack.currentIndex() == stack_index
+        assert host.stack.currentWidget() is widget
+        if tab_index == 1:
+            assert host.pitch_mode_combo.currentData() == mode
 
 
 def test_view_mode_signal(host):

@@ -1,11 +1,8 @@
 """Provisional structural organization; preserves recurrence regions and unselected evidence."""
 from collections import defaultdict
 from bisect import bisect_right
-import json, hashlib
 from fractions import Fraction as F
-from pathlib import Path
 from collections import Counter
-import sys
 
 def align_regions(inv, scales):
     out={}

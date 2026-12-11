@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import mido
 
+from ._value_edit import apply_inventory_value, replace_inventory_value
 from .inventory import event_at as _event_at
 from .inventory import inspect_midi
 from .models import MidiEvent, MidiInventory
@@ -129,41 +130,7 @@ def expected_program_inventory(
     if not plan.changed:
         return inventory
 
-    track_index, event_index = (
-        plan.target.identity
-    )
-
-    payload = tuple(
-        (
-            key,
-            plan.new_value if key == "program"
-            else value,
-        )
-        for key, value in plan.target.payload
-    )
-
-    updated_event = replace(
-        plan.target,
-        payload=payload,
-    )
-
-    tracks = list(inventory.tracks)
-
-    track = tracks[track_index]
-
-    events = list(track.events)
-
-    events[event_index] = updated_event
-
-    tracks[track_index] = replace(
-        track,
-        events=tuple(events),
-    )
-
-    return replace(
-        inventory,
-        tracks=tuple(tracks),
-    )
+    return replace_inventory_value(inventory, plan.target, "program", plan.new_value)
 
 
 def apply_program_edit(
@@ -192,34 +159,7 @@ def apply_program_edit(
     if not plan.changed:
         return False
 
-    track_index, event_index = (
-        plan.target.identity
+    return apply_inventory_value(
+        midi, plan.target, "program", plan.new_value, expected,
+        "Program edit changed unrelated evidence",
     )
-
-    track = midi.tracks[track_index]
-
-    original = track[event_index]
-
-    replacement = original.copy(
-        program=plan.new_value
-    )
-
-    track[event_index] = replacement
-
-    try:
-
-        actual = inspect_midi(midi)
-
-        if actual != expected:
-
-            raise RuntimeError(
-                "Program edit changed unrelated evidence"
-            )
-
-    except Exception:
-
-        track[event_index] = original
-
-        raise
-
-    return True

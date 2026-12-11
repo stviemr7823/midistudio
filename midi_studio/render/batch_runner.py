@@ -78,6 +78,8 @@ class BatchRenderRunner(QObject):
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
         self._proc: Optional[QProcess] = None
+        self._running = False
+        self._cancelling = False
         self._queue: list[_QueuedJob] = []
         self._tmpfiles: list[str] = []
         self._cur_temp: Optional[str] = None
@@ -91,7 +93,7 @@ class BatchRenderRunner(QObject):
 
     @property
     def is_running(self) -> bool:
-        return self._proc is not None
+        return self._running or self._proc is not None
 
     def set_active_document(self, doc: Optional[MidiDocument]) -> None:
         self._active_doc = doc
@@ -336,27 +338,35 @@ class BatchRenderRunner(QObject):
             self.log_line.emit(f"{Path(m).name}: render voice capacity {effective.polyphony}")
         self._total = len(self._queue)
         self._completed = 0
+        self._running = True
         self.progress_changed.emit(0, self._total)
         self.running_changed.emit(True)
         self._next_job()
         return True
 
     def cancel(self) -> None:
+        if not self.is_running or self._cancelling:
+            return
+        self._cancelling = True
         self._queue.clear()
-        if self._proc:
-            proc = self._proc
-            self._proc = None
-            proc.kill()
-            if not proc.waitForFinished(1000):
-                if proc.state() != QProcess.ProcessState.NotRunning:
-                    self._proc = proc
-                    self.log_line.emit("Cancellation pending; wait for the render process to stop.")
-                    return
-        if self._cur_temp and os.path.exists(self._cur_temp):
-            try:
-                os.unlink(self._cur_temp)
-            except OSError:
-                pass
+        proc = self._proc
+        if proc is not None:
+            if proc.state() != QProcess.ProcessState.NotRunning:
+                proc.kill()
+            # The terminal signal owns disposal and cleanup. No GUI-thread wait.
+        # If between stages, _next_job or _run_process observes cancellation.
+
+    def _remove_temporary(self, path: str) -> None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            self.log_line.emit(f"Temporary cleanup failed: {path}: {exc}")
+
+    def _finish_cancelled(self) -> None:
+        if self._cur_temp:
+            self._remove_temporary(self._cur_temp)
         self._cur_temp = None
         self._finish("Cancelled.")
 
@@ -373,27 +383,50 @@ class BatchRenderRunner(QObject):
         return tmp.name
 
     def _run_process(self, program: str, args: list[str], on_done) -> None:
+        if self._cancelling:
+            self._finish_cancelled()
+            return
         proc = QProcess(self)
         self._proc = proc
         proc.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        proc.readyReadStandardOutput.connect(
-            lambda: self.log_line.emit(
-                bytes(proc.readAllStandardOutput()).decode(errors="replace").rstrip()
-            )
-        )
-        proc.finished.connect(
-            lambda code, _status: self._proc is proc and on_done(code)
-        )
+
+        def _read_output() -> None:
+            if self._proc is proc:
+                output = bytes(proc.readAllStandardOutput()).decode(errors="replace").rstrip()
+                if output:
+                    self.log_line.emit(output)
+
+        def _settle(code: int) -> None:
+            if self._proc is not proc:
+                return
+            # Retire the process before emitting signals or advancing the queue.
+            self._proc = None
+            proc.deleteLater()
+            if self._cancelling:
+                self._finish_cancelled()
+            else:
+                on_done(code)
+
+        def _on_finished(code, status) -> None:
+            _read_output()
+            _settle(code if status == QProcess.ExitStatus.NormalExit else -1)
 
         def _on_error(err: QProcess.ProcessError) -> None:
+            if self._proc is not proc:
+                return
             self.log_line.emit(f"Process error: {err}")
-            if err == QProcess.ProcessError.FailedToStart and self._proc is proc:
-                on_done(-1)
+            if err == QProcess.ProcessError.FailedToStart:
+                _settle(-1)
 
+        proc.readyReadStandardOutput.connect(_read_output)
+        proc.finished.connect(_on_finished)
         proc.errorOccurred.connect(_on_error)
         proc.start(program, args)
 
     def _next_job(self) -> None:
+        if self._cancelling:
+            self._finish_cancelled()
+            return
         if not self._queue:
             self._finish("Done.")
             return
@@ -440,11 +473,8 @@ class BatchRenderRunner(QObject):
         success: bool,
         temp: Optional[str] = None,
     ) -> None:
-        if temp and os.path.exists(temp):
-            try:
-                os.unlink(temp)
-            except OSError:
-                pass
+        if temp:
+            self._remove_temporary(temp)
         self._cur_temp = None
         if success and self._active_options is not None and self._active_options.file_type == "wav":
             wav_file = Path(job.final_path)
@@ -472,11 +502,10 @@ class BatchRenderRunner(QObject):
 
     def _finish(self, msg: str) -> None:
         self._proc = None
+        self._running = False
+        self._cancelling = False
         for path in self._tmpfiles:
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+            self._remove_temporary(path)
         self._tmpfiles.clear()
         self.log_line.emit(msg)
         self.running_changed.emit(False)
