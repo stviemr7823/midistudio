@@ -1,4 +1,4 @@
-name: MAC02.1 native ARM64 prototype
+name: MAC03.1 native ARM64 qualification
 on:
   workflow_dispatch:
 permissions:
@@ -11,7 +11,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.12.10'
           architecture: arm64
       - name: Native build and evidence
         shell: bash
@@ -26,7 +26,7 @@ jobs:
           brew list --versions > release/evidence/brew-versions.txt
           python -m venv .venv
           source .venv/bin/activate
-          python -m pip install . 'pyinstaller==6.22.3'
+          python -m pip install . -r .github/scripts/mac03-requirements.txt
           python -m pip freeze > release/evidence/python-versions.txt
           python -m pip check
           python -m PyInstaller --clean --noconfirm MidiStudio.spec
@@ -37,17 +37,18 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$APP"
           python .github/scripts/mac02-inventory.py "$APP" > release/evidence/macho.txt
           python .github/scripts/mac02-smoke.py "$BIN" > release/evidence/startup.txt 2>&1
-          ditto -c -k --sequesterRsrc --keepParent "$APP" release/MIDI-Studio-MAC02.1-arm64.zip
+          python .github/scripts/mac03-native.py "$APP" release/evidence/macho.txt > release/evidence/native.txt 2>&1
+          ditto -c -k --sequesterRsrc --keepParent "$APP" release/MIDI-Studio-MAC03.1-arm64.zip
           shasum -a 256 release/*.zip > release/evidence/SHA256SUMS
       - name: Upload evidence even on failure
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MAC02.1-evidence
+          name: MAC03.1-evidence
           path: release/evidence/
       - name: Upload prototype
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: MAC02.1-arm64
+          name: MAC03.1-arm64
           path: release/*.zip
