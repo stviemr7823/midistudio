@@ -2846,11 +2846,16 @@ class PerformanceViewport(QWidget):
             self._compact_panels.append(panel)
         controls, selection, tempo, instruments, dynamics = self._compact_panels
         self.compact_menu = QMenuBar(self)
+        # This is an embedded editor menu, not the global macOS menu bar.
+        self.compact_menu.setNativeMenuBar(False)
         layout.insertWidget(0, self.compact_menu)
-        edit = self.compact_menu.addMenu("Edit")
-        view = self.compact_menu.addMenu("View")
-        playback = self.compact_menu.addMenu("Playback")
-        settings = self.compact_menu.addMenu("Settings")
+        self.compact_submenus = tuple(
+            QMenu(title, self.compact_menu)
+            for title in ("Edit", "View", "Playback", "Settings")
+        )
+        for submenu in self.compact_submenus:
+            self.compact_menu.addMenu(submenu)
+        edit, view, playback, settings = self.compact_submenus
         toolbar = QHBoxLayout()
         toolbar.addWidget(self.dynamics_combo)
         self.select_all_button = QPushButton("Select All")

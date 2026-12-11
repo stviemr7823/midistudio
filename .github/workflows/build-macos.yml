@@ -29,6 +29,7 @@ jobs:
           python -m pip install . -r .github/scripts/mac03-requirements.txt
           python -m pip freeze > release/evidence/python-versions.txt
           python -m pip check
+          python .github/scripts/mac033-menu.py > release/evidence/menu.txt 2>&1
           python -m PyInstaller --clean --noconfirm MidiStudio.spec
           APP='dist/MIDI Studio.app'
           BIN="$APP/Contents/MacOS/MIDI Studio"

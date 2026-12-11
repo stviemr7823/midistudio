@@ -130,13 +130,17 @@ class PerformanceWindow(QWidget):
 
     def promote_compact_menu(self):
         menu = self.workspace.compact_menu
-        self.workspace.layout().removeWidget(menu)
-        self.layout().setMenuBar(menu)
-        edit = menu.actions()[0].menu()
+        edit = self.workspace.compact_submenus[0]
+        # Install history actions while the menu is still in its original layout.
+        if self.undo_act in edit.actions():
+            return
         first = edit.actions()[0]
         edit.insertAction(first, self.undo_act)
         edit.insertAction(first, self.redo_act)
         edit.insertSeparator(first)
+        self.workspace.layout().removeWidget(menu)
+        menu.setParent(self)
+        self.layout().setMenuBar(menu)
 
     def set_history_state(
         self,
