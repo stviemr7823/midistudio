@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory(prefix="midistudio-menu-") as tmp:
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, tmp)
     for i in range(3):
         win = PerformanceWindow()
+        win.workspace.enable_compact_editor()
         bar = win.workspace.compact_menu
         menus = win.workspace.compact_submenus
         assert all(shiboken6.isValid(m) for m in menus)
