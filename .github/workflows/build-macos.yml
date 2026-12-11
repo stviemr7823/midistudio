@@ -1,43 +1,53 @@
-name: Build macOS App
-
+name: MAC02.1 native ARM64 prototype
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
-
+permissions:
+  contents: read
 jobs:
-  build-macos:
-    runs-on: macos-latest
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Homebrew packages
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: arm64
+      - name: Native build and evidence
+        shell: bash
         run: |
-          brew update
-          brew install fluid-synth ffmpeg python@3.12
-
-      - name: Set up Python & build dependencies
-        run: |
-          python3.12 -m venv .venv
+          set -euo pipefail
+          mkdir -p release/evidence
+          exec > >(tee release/evidence/build.log) 2>&1
+          test "$(uname -m)" = arm64
+          sw_vers
+          git rev-parse HEAD
+          brew install fluid-synth ffmpeg
+          brew list --versions > release/evidence/brew-versions.txt
+          python -m venv .venv
           source .venv/bin/activate
-          python -m pip install --upgrade pip
-          pip install -e . pyinstaller
-
-      - name: Build .app with PyInstaller
-        run: |
-          source .venv/bin/activate
-          pyinstaller --clean --noconfirm MidiStudio.spec
-
-      - name: Package zipped .app
-        run: |
-          mkdir -p release
-          ditto -c -k --sequesterRsrc --keepParent "dist/MIDI Studio.app" "release/MIDI-Studio-macOS.zip"
-
-      - name: Upload build artifact
+          python -m pip install . 'pyinstaller==6.22.3'
+          python -m pip freeze > release/evidence/python-versions.txt
+          python -m pip check
+          python -m PyInstaller --clean --noconfirm MidiStudio.spec
+          APP='dist/MIDI Studio.app'
+          BIN="$APP/Contents/MacOS/MIDI Studio"
+          file "$BIN"
+          lipo -verify_arch arm64 "$BIN"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          python .github/scripts/mac02-inventory.py "$APP" > release/evidence/macho.txt
+          python .github/scripts/mac02-smoke.py "$BIN" > release/evidence/startup.txt 2>&1
+          ditto -c -k --sequesterRsrc --keepParent "$APP" release/MIDI-Studio-MAC02.1-arm64.zip
+          shasum -a 256 release/*.zip > release/evidence/SHA256SUMS
+      - name: Upload evidence even on failure
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: MIDI-Studio-macOS
-          path: release/MIDI-Studio-macOS.zip
-          retention-days: 30
+          name: MAC02.1-evidence
+          path: release/evidence/
+      - name: Upload prototype
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MAC02.1-arm64
+          path: release/*.zip
