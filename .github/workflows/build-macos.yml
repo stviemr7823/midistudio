@@ -33,7 +33,7 @@ jobs:
           APP='dist/MIDI Studio.app'
           BIN="$APP/Contents/MacOS/MIDI Studio"
           file "$BIN"
-          lipo -verify_arch arm64 "$BIN"
+          lipo "$BIN" -verify_arch arm64
           codesign --verify --deep --strict --verbose=2 "$APP"
           python .github/scripts/mac02-inventory.py "$APP" > release/evidence/macho.txt
           python .github/scripts/mac02-smoke.py "$BIN" > release/evidence/startup.txt 2>&1
