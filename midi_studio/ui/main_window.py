@@ -574,6 +574,15 @@ class MainWindow(QMainWindow):
             self._edit_event_map_program
         )
 
+        performance_window.event_map_view.controller_insert_requested.connect(
+            self._insert_event_map_controller)
+        performance_window.event_map_view.controller_delete_requested.connect(
+            self._delete_event_map_controller)
+
+        performance_window.event_map_view.initial_effects_requested.connect(
+            self._edit_initial_effects
+        )
+
         workspace.contour_begin_requested.connect(
             self._begin_contour_transaction
         )
@@ -1148,6 +1157,9 @@ class MainWindow(QMainWindow):
                 performance_window.event_map_view.set_tempo_edit_allowed(
                     allowed
                 )
+                performance_window.event_map_view.set_initial_effects_allowed(
+                    self._patch_allowed()
+                )
 
     def _history_allowed(self):
         if self._patch_allowed():
@@ -1640,6 +1652,105 @@ class MainWindow(QMainWindow):
                 vertical
             )
 
+        return True
+
+    def _insert_event_map_controller(self, request):
+        return self._change_event_map_controller(request, inserting=True)
+
+    def _delete_event_map_controller(self, request):
+        return self._change_event_map_controller(request, inserting=False)
+
+    def _change_event_map_controller(self, request, *, inserting):
+        import mido
+        from hashlib import sha256
+        from PySide6.QtWidgets import QInputDialog
+        from midi_studio.midi.inspection.controller_edit import EDITABLE_CONTROLLERS
+        from midi_studio.midi.inspection.controller_delete import plan_controller_delete, apply_controller_delete
+        from midi_studio.midi.inspection.controller_insert import apply_controller_insert
+        from midi_studio.midi.inspection.controller_destinations import insertion_plans
+        from midi_studio.midi.inspection.inventory import inspect_midi
+
+        view = self.viewport_tabs.performance_window.event_map_view
+        owner = self._working_midi
+        if owner is None or not MainWindow._history_allowed(self):
+            return False
+        document, fingerprint = request[:2]
+        revision = owner.revision
+
+        def current():
+            return (MainWindow._history_allowed(self) and owner is self._working_midi
+                    and document is self.active_doc and document is view._document
+                    and fingerprint == view._source_fingerprint == owner.fingerprint
+                    and revision == owner.revision and view.canvas.event_map is not None
+                    and sha256(owner.working_path.read_bytes()).hexdigest() == fingerprint)
+
+        try:
+            if not current():
+                raise RuntimeError("Event Map source expired")
+            midi = mido.MidiFile(str(owner.working_path))
+            if inserting:
+                route, tick = request[2:]
+                from midi_studio.ui.controller_insert_dialog import request_controller_insert
+                selection = request_controller_insert(
+                    self, view.canvas.event_map, midi.ticks_per_beat,
+                    route.channel, tick, EDITABLE_CONTROLLERS,
+                )
+                if selection is None or not current():
+                    return False
+                cc, tick, value = selection
+                plans = insertion_plans(midi, channel=route.channel, midi_port=route.port,
+                                        controller=cc, value=value, tick=tick)
+                if len(plans) > 1:
+                    tracks = [f"Track {p.track_index}: {midi.tracks[p.track_index].name}" for p in plans]
+                    label, ok = QInputDialog.getItem(self, "Insert Controller", "Destination track:", tracks, 0, False)
+                    if not ok:
+                        return False
+                    plan = plans[tracks.index(label)]
+                else:
+                    plan = plans[0]
+                apply = apply_controller_insert
+            else:
+                item = request[2]
+                if (view.canvas.selected_identity != item.identity
+                        or view.canvas.event_map.event(item.identity) != item):
+                    raise RuntimeError("Event selection expired")
+                plan = plan_controller_delete(midi, item.event)
+                if QMessageBox.question(self, "Delete Controller", plan.label + "?") != QMessageBox.StandardButton.Yes:
+                    return False
+                apply = apply_controller_delete
+            if not current() or (not inserting and view.canvas.selected_identity != item.identity):
+                raise RuntimeError("Event Map selection expired")
+            canvas = view.canvas
+            navigation = (canvas.zoom, canvas.start_tick, view.scroll.verticalScrollBar().value())
+            playback_tick = self.live_player.current_tick()
+            apply(midi, plan)
+            expected = inspect_midi(midi)
+            candidate_doc = None
+
+            def validate(path):
+                nonlocal candidate_doc
+                if inspect_midi(mido.MidiFile(str(path))) != expected:
+                    raise RuntimeError("Controller edit changed during serialization")
+                candidate_doc = _prepare_transaction_document(path, owner, self.sf_stack)
+
+            changed = owner.edit(lambda candidate: apply(candidate, plan), validate=validate, label=plan.label)
+        except Exception as exc:
+            view.status.setText(f"Controller edit rejected: {exc}")
+            return False
+        if not changed:
+            return False
+        self._tempo_pending = None
+        self._contour_source = None
+        MainWindow._cancel_dynamics_transaction(self)
+        MainWindow._refresh_after_transaction(self, owner, candidate_doc, playback_tick, message=plan.label)
+        if view._document is not self.active_doc or view._source_fingerprint != owner.fingerprint:
+            view.invalidate_document(self.active_doc)
+        view.ensure_loaded()
+        if view.canvas.event_map is not None:
+            zoom, start, vertical = navigation
+            view.canvas.set_zoom(zoom)
+            view.canvas.set_start_tick(start)
+            view.scroll.verticalScrollBar().setValue(vertical)
         return True
 
     def _edit_event_map_controller(self, request):
@@ -2506,6 +2617,56 @@ class MainWindow(QMainWindow):
             self._stop_playback()
         return bool(self._save_midi() and self._working_midi is owner
                     and not owner.dirty and not MainWindow._patch_dirty(self))
+
+    @Slot(int)
+    def _edit_initial_effects(self, channel: int) -> bool:
+        import mido
+        from hashlib import sha256
+        from midi_studio.midi.inspection.controller_route import unique_channel_route
+        from midi_studio.midi.inspection.controller_configuration import (
+            read_initial_effects, configure_initial_effects,
+        )
+        from midi_studio.ui.initial_effects_dialog import InitialEffectsDialog
+
+        if not self._patch_allowed() or channel not in self.active_doc.channels:
+            return False
+        owner = self._working_midi
+        revision, fingerprint = owner.revision, owner.fingerprint
+        document = self.active_doc
+        candidate_doc = None
+
+        def current():
+            return (self._patch_allowed() and self._working_midi is owner
+                    and self.active_doc is document and owner.revision == revision
+                    and owner.fingerprint == fingerprint
+                    and sha256(owner.working_path.read_bytes()).hexdigest() == fingerprint)
+
+        def validate(candidate):
+            nonlocal candidate_doc
+            candidate_doc = _prepare_transaction_document(candidate, owner, self.sf_stack)
+
+        try:
+            if not current():
+                raise RuntimeError("Working MIDI has changed")
+            route = unique_channel_route(mido.MidiFile(str(owner.working_path)), channel)
+            initial = read_initial_effects(owner, **route)
+            dialog = InitialEffectsDialog(channel, initial, self)
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return False
+            changes = dialog.changes()
+            if not changes:
+                return False
+            if not current():
+                raise RuntimeError("Channel selection expired")
+            tick = self.live_player.current_tick()
+            changed = configure_initial_effects(owner, **route, **changes, validate=validate)
+        except Exception as exc:
+            QMessageBox.warning(self, "Initial MIDI effects", str(exc))
+            return False
+        if changed:
+            MainWindow._refresh_after_transaction(
+                self, owner, candidate_doc, tick, message="Initial Reverb / Chorus")
+        return changed
 
     @Slot(int)
     def _assign_soundfont_patch(self, channel: int) -> None:

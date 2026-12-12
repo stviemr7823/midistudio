@@ -443,9 +443,10 @@ def test_all_existing_edit_calls_have_labels():
     expected = {
         'midi/metadata.py': ['Edit Composition Metadata'],
         'midi/patch_edit.py': ['Change Instrument'],
+        'midi/inspection/controller_configuration.py': ['Initial Reverb / Chorus'],
         'ui/main_window.py': ['Edit Composition Metadata', 'Change Instrument',
                               '@_apply_tempo_transaction', '@_apply_dynamics_transaction',
-                              '@_edit_event_map_value'],
+                              '@_edit_event_map_value', '@_change_event_map_controller'],
     }
     for filename, labels in expected.items():
         tree = ast.parse((root / filename).read_text())
@@ -485,6 +486,29 @@ def test_all_existing_edit_calls_have_labels():
                     for n in ast.walk(parent)
                 )
 
+                found.append('@' + parent.name)
+                continue
+
+            if parent.name == '_change_event_map_controller':
+                assert ast.unparse(label) == 'plan.label'
+                # Both insertion branches select a validated destination plan;
+                # deletion obtains an exact plan from the deletion planner.
+                assignments = [n for n in ast.walk(parent) if isinstance(n, ast.Assign)]
+                def sources(name):
+                    return sorted(ast.unparse(n.value) for n in assignments
+                                  if any(isinstance(t, ast.Name) and t.id == name
+                                         for t in n.targets))
+                assert sources('plans') == [
+                    'insertion_plans(midi, channel=route.channel, midi_port=route.port, controller=cc, value=value, tick=tick)'
+                ]
+                assert sources('plan') == sorted([
+                    'plans[tracks.index(label)]', 'plans[0]',
+                    'plan_controller_delete(midi, item.event)',
+                ])
+                assert sources('apply') == ['apply_controller_delete', 'apply_controller_insert']
+                assert ast.unparse(node.args[0]) == 'lambda candidate: apply(candidate, plan)'
+                assert any(ast.unparse(n) == 'apply(midi, plan)' for n in ast.walk(parent)
+                           if isinstance(n, ast.Call) and n.lineno < node.lineno)
                 found.append('@' + parent.name)
                 continue
 

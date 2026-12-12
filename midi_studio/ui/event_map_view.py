@@ -22,6 +22,8 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QSpinBox,
     QPushButton,
+    QInputDialog,
+    QMenu,
 )
 
 from midi_studio.midi.inspection.session import (
@@ -1489,6 +1491,9 @@ class EventMapView(QWidget):
     tempo_edit_requested = Signal(object)
     controller_edit_requested = Signal(object)
     program_edit_requested = Signal(object)
+    initial_effects_requested = Signal(int)
+    controller_insert_requested = Signal(object)
+    controller_delete_requested = Signal(object)
     """Lazy document-bound Event Map presentation."""
 
     def __init__(self, parent=None):
@@ -1499,6 +1504,7 @@ class EventMapView(QWidget):
 
         self._source_fingerprint = None
         self._tempo_edit_allowed = False
+        self._initial_effects_allowed = False
         self._selected_item = None
         self._displayed_original_bpm = None
 
@@ -1542,6 +1548,12 @@ class EventMapView(QWidget):
 
         toolbar.addWidget(self.event_filter)
 
+        self.initial_effects_button = QPushButton("Initial Effects…", self)
+        self.initial_effects_button.setToolTip("Insert or change initial MIDI Reverb and Chorus")
+        self.initial_effects_button.setEnabled(False)
+        self.initial_effects_button.clicked.connect(self._request_initial_effects)
+        toolbar.addWidget(self.initial_effects_button)
+
         toolbar.addStretch(1)
         toolbar.addWidget(self.status)
 
@@ -1556,6 +1568,8 @@ class EventMapView(QWidget):
 
         self.canvas = EventMapCanvas()
 
+        self.canvas.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.canvas.customContextMenuRequested.connect(self._controller_menu)
         self.scroll.setWidget(self.canvas)
 
         layout.addWidget(self.scroll, 1)
@@ -1701,6 +1715,11 @@ class EventMapView(QWidget):
         self.controller_apply = QPushButton(
             "Apply", self.controller_editor
         )
+
+        self.controller_delete = QPushButton("Delete Event", self.controller_editor)
+        self.controller_delete.setEnabled(False)
+        self.controller_delete.clicked.connect(self._request_controller_delete)
+        controller_layout.addWidget(self.controller_delete)
 
         self.controller_hint = QLabel(
             self.controller_editor
@@ -2090,6 +2109,37 @@ class EventMapView(QWidget):
             self.program_editor.show()
         self._update_program_editor()
 
+    def set_initial_effects_allowed(self, allowed):
+        self._initial_effects_allowed = bool(allowed)
+        self._update_initial_effects_button()
+
+    def _initial_effects_eligible(self):
+        return bool(self._initial_effects_allowed
+                    and self._document is not None
+                    and self._source_fingerprint is not None
+                    and self.canvas.event_map is not None
+                    and getattr(self._document, "channels", None))
+
+    def _update_initial_effects_button(self):
+        self.initial_effects_button.setEnabled(self._initial_effects_eligible())
+
+    def _request_initial_effects(self):
+        if not self._initial_effects_eligible():
+            return
+        document = self._document
+        fingerprint = self._source_fingerprint
+        channels = sorted(document.channels)
+        labels = [f"{ch + 1:02d} — {document.channels[ch].display_name}"
+                  for ch in channels]
+        selected, accepted = QInputDialog.getItem(
+            self, "Initial MIDI effects", "Channel:", labels, 0, False)
+        if (not accepted or selected not in labels
+                or not self._initial_effects_eligible()
+                or self._document is not document
+                or self._source_fingerprint != fingerprint):
+            return
+        self.initial_effects_requested.emit(channels[labels.index(selected)])
+
     def set_tempo_edit_allowed(self, allowed):
 
         self._tempo_edit_allowed = bool(allowed)
@@ -2205,6 +2255,7 @@ class EventMapView(QWidget):
 
         eligible = self._controller_selection_eligible()
 
+        self.controller_delete.setEnabled(eligible)
         self.controller_value.setEnabled(eligible)
 
         self.controller_apply.setEnabled(
@@ -2240,6 +2291,42 @@ class EventMapView(QWidget):
                 )
 
         self.controller_hint.setText(hint)
+
+    def _request_controller_delete(self):
+        if self._controller_selection_eligible():
+            self.controller_delete_requested.emit((self._document,
+                self._source_fingerprint, self._selected_item))
+
+    def _controller_menu(self, point):
+        canvas = self.canvas
+        if not self._tempo_edit_allowed or canvas.event_map is None:
+            return
+        document, fingerprint = self._document, self._source_fingerprint
+        if document is None or fingerprint is None:
+            return
+        if not canvas.LABEL_WIDTH <= point.x() <= canvas.LABEL_WIDTH + canvas.timeline_width():
+            return
+        lane = next((lane for lane, (y, height) in canvas.lane_geometry().items()
+                     if y <= point.y() < y + height), None)
+        if lane is None or lane.route is None:
+            return
+        tick = min(canvas.event_map.end_tick, max(0, round(canvas.start_tick +
+            (point.x() - canvas.LABEL_WIDTH) * canvas.visible_span() / canvas.timeline_width())))
+        items = canvas.events_at(QPointF(point))
+        menu = QMenu(self)
+        insert = menu.addAction("Insert Controller…")
+        inspect = menu.addAction("Select Event(s)") if items else None
+        choice = menu.exec(canvas.mapToGlobal(point))
+        if (not self._tempo_edit_allowed or self._document is not document
+                or self._source_fingerprint != fingerprint):
+            return
+        if choice is insert:
+            self.controller_insert_requested.emit((document, fingerprint, lane.route, tick))
+        elif inspect is not None and choice is inspect:
+            canvas.clear_selection()
+            canvas.candidates_changed.emit(items)
+            if len(items) == 1:
+                canvas.select_identity(items[0].identity)
 
     def _request_controller_edit(self):
 
@@ -2299,6 +2386,7 @@ class EventMapView(QWidget):
 
     def _update_navigation(self):
 
+        self._update_initial_effects_button()
         canvas = self.canvas
 
         available = (
